@@ -1,0 +1,1943 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CFS First Sounds</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<!--
+  CFS First Sounds: a 15-minute, hands-on introduction to CFS (Claude's build of FirstStreetSynthesis).
+  One self-contained file: no build step, no libraries, no network. Open it in a browser and press a key.
+
+  How it's put together (read docs/learn/README.md for how the model maps to CFS's real DSP):
+    1. makeCore()      a small phase-modulation synth in plain JS: 4 operators + algorithm matrix + feedback,
+                       a state-variable filter with its envelope, LFO 1 (vibrato), LFO 2 (cutoff / index),
+                       unison. It runs in an AudioWorklet (loaded from a Blob made of its own source text),
+                       or, if the browser refuses that, in a ScriptProcessor on the main thread.
+    2. buildAudio()    Web Audio nodes after the synth, in CFS's FX order: chorus > delay > reverb, then a
+                       limiter, a soft clip and the volume (safe ears).
+    3. CTRL / PANELS   the controls, named and ranged like core/include/fss/synth/params.h.
+    4. MOMENTS         the ten lessons, each a single gesture with a check; TRICKS (secrets), CHALLENGES.
+    5. UI              card, scope, signal-flow diagram, rack of controls, key strip, the CFS map.
+-->
+<style>
+/* Layout: an instrument panel. The lesson card and the scope on top, the glowing signal path across the
+   middle, the rack of controls you've unlocked below it, a key strip pinned to the bottom of the screen.
+   Colours are the CFS editor's own: amber = carriers, values and focus; blue = modulators. */
+:root {
+  --bg: #13151a;
+  --panel: #1b1e25;
+  --raise: #252932;
+  --line: #353a46;
+  --text: #e9eaef;
+  --dim: #a3a9b6;
+  --faint: #6b7180;
+  --amber: #ffa840;
+  --amber-soft: rgba(255, 168, 64, 0.22);
+  --blue: #6eaaff;
+  --blue-soft: rgba(110, 170, 255, 0.22);
+  --good: #7fdfa3;
+  --knob: #2c3038;
+  --f-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --f-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --f-mono: "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --lvl: 0;
+  color-scheme: dark;
+}
+[hidden] { display: none !important; }
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 var(--f-ui);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 calc(112px + env(safe-area-inset-bottom, 0px));
+  -webkit-tap-highlight-color: transparent;
+}
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+em { font-style: normal; color: var(--amber); font-weight: 600; }
+.mono { font-family: var(--f-mono); }
+
+/* ---- header ---- */
+.top {
+  max-width: 1280px; margin: 0 auto; padding-block: 14px 10px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+}
+.brand { display: flex; align-items: baseline; gap: 8px; }
+.logo { font: 700 20px/1 var(--f-display); color: var(--amber); letter-spacing: 0.04em; }
+.brand .sub { font: 600 15px/1 var(--f-display); color: var(--text); }
+.rail { display: flex; gap: 6px; align-items: center; overflow-x: auto; padding: 4px 2px; flex: 1 1 320px; min-width: 0; scrollbar-width: none; }
+.rail button {
+  flex: none; height: 26px; min-width: 26px; padding: 0 7px; border-radius: 13px;
+  border: 1.5px solid var(--line); background: transparent; color: var(--faint);
+  font: 600 12px/1 var(--f-mono);
+}
+.rail button.seen { border-color: var(--faint); color: var(--dim); }
+.rail button.done { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+.rail button.cur { border-color: var(--amber); color: var(--text); box-shadow: 0 0 0 3px var(--amber-soft); }
+.rail .gap { width: 6px; flex: none; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.btn {
+  border: 1px solid var(--line); background: var(--raise); border-radius: 8px; padding: 6px 12px;
+  font-size: 14px; color: var(--text);
+}
+.btn:hover { border-color: var(--faint); }
+.btn.primary { background: var(--amber); border-color: var(--amber); color: #1b1407; font-weight: 600; }
+.btn.on { border-color: var(--amber); color: var(--amber); background: var(--amber-soft); }
+.btn.ghost { background: transparent; }
+.vol { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
+.vol input { width: 96px; accent-color: var(--amber); }
+.pill { font-size: 12px; color: var(--dim); border: 1px dashed var(--line); border-radius: 999px; padding: 3px 10px; }
+.pill.live { color: var(--good); border-style: solid; border-color: rgba(127, 223, 163, 0.4); }
+
+.presetbar {
+  max-width: 1280px; margin: 0 auto 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); display: flex; flex-direction: column; gap: 8px;
+}
+.presetbar .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.presetbar .why { color: var(--dim); font-size: 14px; }
+.presetbar .why ol { margin: 4px 0 0; padding-left: 22px; }
+.presetbar .why li { margin: 2px 0; }
+
+/* ---- main grid ---- */
+main {
+  max-width: 1280px; margin: 0 auto; display: grid; gap: 14px;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  grid-template-areas: "card scope" "map map" "flow flow" "rack rack";
+}
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "card" "map" "rack" "scope" "flow"; }
+}
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; min-width: 0; }
+
+/* ---- the moment card ---- */
+.card { grid-area: card; padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 10px; position: relative; overflow: hidden; }
+.card .kicker { font: 600 11px/1 var(--f-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
+.card h1 { margin: 0; font: 700 26px/1.15 var(--f-display); text-wrap: balance; }
+.card .say { margin: 0; font-size: 17px; line-height: 1.5; max-width: 62ch; }
+.card .note { margin: 0; font-size: 13px; color: var(--dim); }
+.card .named {
+  margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--amber-soft);
+  border: 1px solid rgba(255, 168, 64, 0.45); font-size: 15px; line-height: 1.5; max-width: 66ch;
+}
+.card .wonder { margin: 0; font-size: 14px; color: var(--blue); }
+.card .wonder::before { content: "What happens if... "; color: var(--faint); }
+.card .nav { display: flex; gap: 8px; align-items: center; margin-top: 2px; flex-wrap: wrap; }
+.card .nav .spacer { flex: 1; }
+.card .stepdots { display: flex; gap: 5px; }
+.card .stepdots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.card .stepdots i.on { background: var(--amber); }
+.card.win::after {
+  content: ""; position: absolute; inset: 0; border-radius: 14px; pointer-events: none;
+  box-shadow: inset 0 0 0 2px var(--amber); animation: win 1.1s ease-out forwards;
+}
+@keyframes win { 0% { opacity: 1; box-shadow: inset 0 0 0 2px var(--amber), inset 0 0 40px var(--amber-soft); } 100% { opacity: 0; } }
+.pulse-btn { animation: nudge 1.6s ease-in-out infinite; }
+@keyframes nudge { 50% { box-shadow: 0 0 0 5px var(--amber-soft); } }
+
+.secrets { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.secrets .head { font: 600 11px/1 var(--f-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
+.secrets .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  border: 1px dashed var(--blue); color: var(--blue); background: transparent; border-radius: 999px;
+  padding: 4px 11px; font-size: 13px;
+}
+.chip.open { border-style: solid; background: var(--blue-soft); color: var(--text); }
+.chip.found { border: 1px solid var(--good); color: var(--good); background: transparent; }
+.secrets .found-text { font-size: 13px; color: var(--dim); margin: 0; }
+
+.challenges { display: flex; flex-wrap: wrap; gap: 8px; }
+.checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.checklist li { display: flex; gap: 8px; align-items: baseline; font-size: 15px; color: var(--dim); }
+.checklist li::before { content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--faint); transform: translateY(1px); }
+.checklist li.ok { color: var(--text); }
+.checklist li.ok::before { background: var(--good); border-color: var(--good); }
+.hint { font-size: 14px; color: var(--blue); margin: 0; }
+.meter { height: 6px; border-radius: 3px; background: var(--raise); overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--amber); transition: width 0.3s; }
+
+/* ---- scope ---- */
+.scope { grid-area: scope; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.scope .labels { display: flex; justify-content: space-between; gap: 10px; font: 600 11px/1.2 var(--f-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+.scope canvas { width: 100%; height: 230px; display: block; }
+.scope .legend { font-size: 12px; color: var(--faint); }
+
+/* ---- signal flow ---- */
+.flow { grid-area: flow; padding: 8px 10px; }
+.flow svg { width: 100%; height: auto; display: block; overflow: visible; }
+/* On wide screens the diagram is capped in height, so the card, the diagram and the rack (where the glowing
+   control is) fit on one screen together. */
+@media (min-width: 861px) { .flow svg { max-height: 210px; } .scope canvas { height: 200px; } }
+.flow .node { cursor: pointer; }
+.flow .node .bg { fill: var(--raise); stroke: var(--line); stroke-width: 1.5; }
+.flow .node.lit .bg { stroke: var(--faint); }
+.flow .node.focus .bg { stroke: var(--amber); stroke-width: 2; }
+.flow .node.focus .glow { fill: none; stroke: var(--amber); stroke-width: 6; opacity: 0.18; animation: breathe 2.2s ease-in-out infinite; }
+.flow .node.dark .bg { fill: transparent; stroke-dasharray: 4 4; }
+.flow .lbl { fill: var(--text); font: 600 15px var(--f-ui); }
+.flow .node.dark .lbl { fill: var(--faint); }
+.flow .sub { fill: var(--dim); font: 12px var(--f-mono); }
+.flow .wire { stroke: var(--line); stroke-width: 3; fill: none; stroke-linecap: round; }
+.flow .stream { stroke: var(--amber); stroke-width: 3; fill: none; stroke-dasharray: 2 13; stroke-linecap: round; opacity: calc(0.15 + var(--lvl) * 0.85); animation: stream 0.55s linear infinite; }
+.flow .modwire { stroke: var(--blue); stroke-width: 2; fill: none; stroke-dasharray: 5 5; opacity: 0.8; }
+.flow .modwire.live { animation: stream 0.8s linear infinite; }
+.flow .outring { fill: none; stroke: var(--amber); stroke-width: 3; opacity: calc(var(--lvl)); }
+.flow .chipr { fill: var(--panel); stroke: var(--line); }
+.flow .chipr.on { fill: var(--amber-soft); stroke: var(--amber); }
+.flow .chipt { fill: var(--faint); font: 600 12px var(--f-ui); }
+.flow .chipt.on { fill: var(--text); }
+.flow .lfoglow { fill: var(--blue); opacity: 0.0; }
+.flow .lfoglow.on { animation: lfo 1s ease-in-out infinite; }
+@keyframes stream { to { stroke-dashoffset: -15; } }
+@keyframes breathe { 50% { opacity: 0.42; } }
+@keyframes lfo { 0%, 100% { opacity: 0.05; } 50% { opacity: 0.55; } }
+
+/* ---- rack ---- */
+.rack { grid-area: rack; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; min-width: 0; }
+.rack .empty { color: var(--faint); font-size: 14px; padding: 18px; border: 1px dashed var(--line); border-radius: 14px; flex: 1; text-align: center; }
+.panel { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; animation: appear 0.45s ease-out; max-width: 100%; }
+@keyframes appear { from { opacity: 0.2; transform: translateY(6px); } }
+.panel .ph { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.panel .pt { font: 700 13px/1.2 var(--f-mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.panel .pt.carrier { color: var(--amber); }
+.panel .pt.mod { color: var(--blue); }
+.panel .pg { font-size: 11px; color: var(--faint); }
+.panel .role { font-size: 12px; color: var(--dim); margin-top: -4px; }
+.panel .ctrls { display: flex; flex-wrap: wrap; gap: 6px 4px; align-items: flex-end; }
+.panel canvas.env { width: 100%; height: 38px; display: block; border-radius: 6px; background: var(--bg); }
+
+.knob { width: 74px; display: flex; flex-direction: column; align-items: center; gap: 1px; touch-action: none; user-select: none; -webkit-user-select: none; position: relative; border-radius: 10px; padding: 4px 0 3px; cursor: ns-resize; }
+.knob svg { width: 52px; height: 52px; display: block; }
+.knob .face { fill: var(--knob); }
+.knob .track { stroke: #4a4f5b; stroke-width: 4; fill: none; stroke-linecap: round; }
+.knob .val { stroke: var(--amber); stroke-width: 4; fill: none; stroke-linecap: round; }
+.knob .ptr { stroke: #ececf0; stroke-width: 3; stroke-linecap: round; }
+.knob .cap, .wid .cap { font-size: 12px; line-height: 1.2; text-align: center; color: var(--text); max-width: 74px; }
+.knob .cap.plain, .wid .cap.plain { color: var(--dim); font-style: italic; }
+.knob .vt { font: 11px/1.2 var(--f-mono); color: var(--dim); }
+.spot { box-shadow: 0 0 0 2px var(--amber), 0 0 18px var(--amber-soft); animation: spot 1.5s ease-in-out infinite; }
+@keyframes spot { 50% { box-shadow: 0 0 0 2px var(--amber), 0 0 4px var(--amber-soft); } }
+.badge { position: absolute; top: -4px; right: 2px; min-width: 18px; height: 18px; border-radius: 9px; background: var(--amber); color: #1b1407; font: 700 11px/18px var(--f-mono); text-align: center; padding: 0 4px; }
+.fresh .cap:not(.plain) { animation: named 1.4s ease-out; }
+@keyframes named { 0% { color: var(--amber); text-shadow: 0 0 10px var(--amber); } }
+
+.wid { display: flex; flex-direction: column; gap: 4px; align-items: center; padding: 4px 4px 3px; border-radius: 10px; position: relative; min-width: 74px; }
+.wid select { background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font-size: 13px; max-width: 140px; }
+.sw { border: 1px solid var(--line); background: var(--raise); border-radius: 999px; padding: 5px 12px; font-size: 13px; min-width: 64px; color: var(--dim); }
+.sw.on { border-color: var(--amber); background: var(--amber-soft); color: var(--text); }
+.morph { width: 100%; min-width: 220px; align-items: stretch; }
+.morph input { width: 100%; accent-color: var(--amber); }
+.morph .ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); }
+.algs { display: grid; grid-template-columns: repeat(4, 60px); gap: 5px; }
+.algs button { padding: 0; border: 1px solid var(--line); background: var(--bg); border-radius: 6px; height: 44px; }
+.algs button.sel { border-color: var(--amber); background: #2a2217; }
+.algs svg { width: 100%; height: 100%; display: block; }
+
+/* ---- the CFS map ---- */
+.map { grid-area: map; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.map h2 { margin: 0; font: 700 18px/1.2 var(--f-display); }
+.map .pages { display: flex; flex-direction: column; gap: 14px; }
+.cfspage { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
+.cfspage .bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font: 12px var(--f-mono); color: var(--dim); }
+.cfspage .tab { border: 1px solid var(--line); border-radius: 5px; padding: 1px 8px; color: var(--faint); }
+.cfspage .tab.cur { color: var(--text); border-color: var(--faint); background: var(--raise); }
+.cfspage .cols { display: grid; gap: 8px; grid-template-columns: 1.1fr repeat(4, 1fr) 1.3fr; }
+.cfspage.fx .cols { grid-template-columns: repeat(4, 1fr); }
+.cfspage.mod .cols { grid-template-columns: 1fr 3fr; }
+@media (max-width: 860px) {
+  .cfspage .cols, .cfspage.fx .cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cfspage.mod .cols { grid-template-columns: minmax(0, 1fr); }
+}
+.mcol { border: 1px solid var(--line); border-radius: 7px; padding: 7px; display: flex; flex-direction: column; gap: 5px; min-width: 0; background: var(--panel); }
+.mcol .mt { font: 700 11px/1.2 var(--f-mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); }
+.mcol .mt.carrier { color: var(--amber); }
+.mcol .mg { font: 11px/1.2 var(--f-mono); color: var(--faint); margin-top: 2px; }
+.mchips { display: flex; flex-wrap: wrap; gap: 3px; }
+.mchips span { font-size: 11px; padding: 1px 5px; border-radius: 4px; color: var(--faint); border: 1px solid transparent; }
+.mchips span.got { color: var(--amber); border-color: rgba(255, 168, 64, 0.5); background: var(--amber-soft); }
+.tips { margin: 0; padding-left: 20px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; max-width: 90ch; }
+
+/* ---- keys ---- */
+.keys {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  background: linear-gradient(to top, var(--bg) 70%, rgba(19, 21, 26, 0));
+  padding: 10px max(16px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+}
+.keys .inner { max-width: 1280px; margin: 0 auto; display: flex; gap: 10px; align-items: stretch; }
+/* The current step, repeated above the keys while the card is scrolled out of view (phones, short screens). */
+.stepbar {
+  max-width: 1280px; margin: 0 auto 8px; display: flex; gap: 10px; align-items: center; justify-content: space-between;
+  background: var(--raise); border: 1px solid rgba(255, 168, 64, 0.5); border-radius: 10px; padding: 6px 6px 6px 12px; font-size: 14px;
+}
+.stepbar .btn { padding: 4px 10px; flex: none; }
+.oct { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; flex: none; }
+.oct button { border: 1px solid var(--line); background: var(--raise); border-radius: 6px; width: 34px; height: 26px; line-height: 1; }
+.oct span { font: 11px var(--f-mono); color: var(--dim); }
+.strip { position: relative; flex: 1; height: 84px; display: flex; touch-action: none; user-select: none; -webkit-user-select: none; min-width: 0; }
+.strip .w { flex: 1; background: #d9dbe2; border: 1px solid #8a8f9b; border-radius: 0 0 6px 6px; margin-right: 2px; position: relative; }
+.strip .w:last-child { margin-right: 0; }
+.strip .b { position: absolute; top: 0; height: 56%; background: #22252c; border: 1px solid #000; border-radius: 0 0 4px 4px; z-index: 2; }
+.strip .w.down { background: var(--amber); }
+.strip .b.down { background: #b8742a; }
+.strip .kl { position: absolute; bottom: 4px; left: 0; right: 0; text-align: center; font: 10px var(--f-mono); color: #555b67; pointer-events: none; }
+.strip .b .kl { color: #8b909c; bottom: 3px; }
+@media (pointer: coarse) { .strip .kl { display: none; } }
+
+.toast {
+  position: fixed; left: 50%; top: calc(14px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 30;
+  background: var(--raise); border: 1px solid var(--good); color: var(--text); border-radius: 10px;
+  padding: 10px 14px; font-size: 14px; max-width: min(520px, calc(100vw - 32px)); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+}
+.foot { max-width: 1280px; margin: 18px auto 0; color: var(--faint); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+.foot button { background: none; border: none; color: var(--faint); text-decoration: underline; padding: 0; font-size: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand"><span class="logo">CFS</span><span class="sub">First Sounds</span></div>
+  <nav class="rail" id="rail" aria-label="Moments"></nav>
+  <div class="tools">
+    <button class="btn" id="presetBtn" aria-expanded="false">Sounds from the presets</button>
+    <label class="vol" for="vol">Volume <input type="range" id="vol" min="0" max="1" step="0.01" value="0.7"></label>
+    <span class="pill" id="audioPill">Sound starts on your first key</span>
+  </div>
+</header>
+
+<section class="presetbar" id="presetBar" hidden>
+  <div class="row" id="presetRow"></div>
+  <div class="why" id="presetWhy">Pick one: these are approximations of CFS factory presets, built from the same settings. The controls that make each one what it is get numbered badges.</div>
+</section>
+
+<main id="app">
+  <section class="box card" id="card" aria-live="polite"></section>
+  <section class="box scope" id="scopeBox">
+    <div class="labels"><span>Wave</span><span id="scopeNote">no note yet</span></div>
+    <canvas id="scope" aria-label="Waveform and spectrum of the sound"></canvas>
+    <div class="legend">Top: the wave, a few cycles of the last note. Bottom: its spectrum, low to high; the faint lines mark whole-number harmonics (1×, 2×, 3×...) of the note.</div>
+  </section>
+  <section class="box map" id="map" hidden></section>
+  <section class="box flow" id="flow" aria-label="Signal flow"></section>
+  <section class="rack" id="rack"></section>
+</main>
+
+<div class="foot">
+  <span>CFS First Sounds: a Web Audio sketch of CFS's signal flow, not the plugin itself. See docs/learn/README.md.</span>
+  <button id="resetAll">Reset my progress</button>
+</div>
+
+<footer class="keys">
+  <div class="stepbar" id="stepbar" hidden><span id="stepbarText"></span><button class="btn ghost" id="stepbarUp" aria-label="Back to the lesson card">&#9650;</button></div>
+  <div class="inner">
+    <div class="oct">
+      <button id="octUp" aria-label="Octave up (X)">&#9650;</button>
+      <span id="octLabel">C4</span>
+      <button id="octDown" aria-label="Octave down (Z)">&#9660;</button>
+    </div>
+    <div class="strip" id="strip" aria-label="Keyboard: tap or drag to play"></div>
+  </div>
+</footer>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+'use strict';
+
+/* =====================================================================================================
+   1. THE DSP CORE
+   A small phase-modulation synth that behaves like CFS's voice (core/include/fss/synth/voice.h):
+       4 operators (level x envelope x wave(phase + pm))  ->  SVF filter (L, R)  ->  amp  ->  sum
+   It must be self-contained: its source text is turned into the AudioWorklet module, so it may not use
+   anything from outside this function. Phase is in CYCLES (0..1); pm (phase modulation) is in RADIANS, as in
+   CFS's operator.h: a modulator's Level is its modulation index in radians.
+   ===================================================================================================== */
+function makeCore(sr) {
+  'use strict';
+  const TAU = 2 * Math.PI, TS = 4096, MAXV = 8, MAXU = 8;
+  const sinT = new Float32Array(TS + 1); // one sine cycle, linearly interpolated (like CFS's dsp::sineTable)
+  for (let i = 0; i <= TS; i++) sinT[i] = Math.sin(TAU * i / TS);
+  function sin1(p) { p -= Math.floor(p); const x = p * TS, i = x | 0; return sinT[i] + (sinT[i + 1] - sinT[i]) * (x - i); }
+  // PolyBLEP: rounds off the jump in a saw or square so it aliases less (dt = phase step per sample).
+  function blep(t, dt) {
+    if (t < dt) { t /= dt; return t + t - t * t - 1; }
+    if (t > 1 - dt) { t = (t - 1) / dt; return t * t + t + t + 1; }
+    return 0;
+  }
+  // The nine waves of CFS's operators (L4.2): 0 Sine, 1 Half sine, 2 Abs sine, 3 Quarter sine, 4 Alt sine,
+  // 5 Camel, 6 Saw, 7 Square, 8 Triangle.
+  function wave(w, p, dt) {
+    if (w === 0) return sin1(p);
+    p -= Math.floor(p);
+    switch (w) {
+      case 1: return p < 0.5 ? sin1(p) : 0;
+      case 2: return Math.abs(sin1(p));
+      case 3: return (p % 0.5) < 0.25 ? Math.abs(sin1(p)) : 0;
+      case 4: return p < 0.5 ? sin1(2 * p) : 0;
+      case 5: return p < 0.5 ? Math.abs(sin1(2 * p)) : 0;
+      case 6: return 2 * p - 1 - blep(p, dt);
+      case 7: { const q = p + 0.5 - Math.floor(p + 0.5); return (p < 0.5 ? 1 : -1) + blep(p, dt) - blep(q, dt); }
+      case 8: return p < 0.5 ? 4 * p - 1 : 3 - 4 * p;
+    }
+    return 0;
+  }
+
+  // ---- patch values (written by setPatch) ----
+  const mod = new Float32Array(16), car = new Float32Array(4), ratio = new Float64Array(4);
+  const level = new Float32Array(4), fbk = new Float32Array(4), wv = new Int32Array(4), act = new Uint8Array(4);
+  // Envelopes 0..3 = operators A..D, 4 = filter envelope.
+  const attInc = new Float32Array(5), decK = new Float32Array(5), sus = new Float32Array(5), relK = new Float32Array(5);
+  let fmode = 0, cutT = Math.log2(2000), qT = 0.7071, fenv = 0, ktrack = 0;
+  let l1Rate = 5, vib = 0, l2Rate = 2, l2Shape = 0, l2Retrig = 0, l2Cut = 0, l2Idx = 0, solo = -1, outT = 0.28;
+  let uniN = 1, uNorm = 1;
+  const uDet = new Float64Array(MAXU), panL = new Float32Array(MAXU), panR = new Float32Array(MAXU);
+  // Smoothed copies (10 ms one-pole) so knob moves never click. outS starts at 0: the synth fades in.
+  const lvS = new Float32Array(4); let cutS = cutT, qS = qT, outS = 0;
+  const sm = Math.exp(-1 / (0.010 * sr));
+  // Decay and Release are CFS's "time to fall 60 dB" (dsp/adsr.h): a one-pole fall of ln(1000) per that many samples.
+  const kOf = ms => Math.exp(-Math.log(1000) / (Math.max(ms, 0.5) * 0.001 * sr));
+
+  function setPatch(p) {
+    for (let i = 0; i < 16; i++) mod[i] = p.mod[i];
+    for (let k = 0; k < 4; k++) {
+      car[k] = p.car[k]; ratio[k] = p.ratio[k]; level[k] = p.level[k]; fbk[k] = p.fb[k]; wv[k] = p.wave[k] | 0;
+    }
+    for (let e = 0; e < 5; e++) {
+      const [a, d, s, r] = p.env[e];
+      attInc[e] = 1 / (Math.max(a, 0.5) * 0.001 * sr); decK[e] = kOf(d); sus[e] = s; relK[e] = kOf(r);
+    }
+    fmode = p.fmode | 0; cutT = Math.log2(p.cutoff); qT = p.q; fenv = p.fenv; ktrack = p.kt;
+    l1Rate = p.l1r; vib = p.vib; l2Rate = p.l2r; l2Shape = p.l2s | 0; l2Retrig = p.l2t | 0; l2Cut = p.l2c; l2Idx = p.l2i;
+    solo = p.solo; outT = p.out;
+    // Unison (CFS L4.4): n copies spread evenly over `det` cents and over `width` of the stereo field,
+    // constant-power panned, the sum power-normalized (sqrt(2/n)) so 7 copies are about as loud as 1.
+    const n = Math.max(1, Math.min(MAXU, p.un | 0));
+    for (let u = 0; u < n; u++) {
+      const x = n > 1 ? u / (n - 1) : 0.5;
+      uDet[u] = Math.pow(2, ((x - 0.5) * p.ud) / 1200);
+      const pos = (x * 2 - 1) * (p.uw / 100), ang = (pos + 1) * Math.PI / 4;
+      panL[u] = Math.cos(ang); panR[u] = Math.sin(ang);
+    }
+    if (n > uniN) for (const v of voices) for (let u = uniN; u < n; u++) for (let k = 0; k < 4; k++) v.ph[u * 4 + k] = Math.random();
+    uniN = n; uNorm = Math.sqrt(2 / n);
+  }
+
+  // ---- voices ----
+  function mkVoice() {
+    return { on: false, gate: false, note: 60, f: 261.63, age: 0, st: new Uint8Array(5), ev: new Float32Array(5),
+      ph: new Float64Array(MAXU * 4), y1: new Float32Array(MAXU * 4), y2: new Float32Array(MAXU * 4),
+      l1: 0, aL1: 0, aL2: 0, aR1: 0, aR2: 0, a1: 1, a2: 0, a3: 0, k: 1.41, cc: 0 };
+  }
+  const voices = []; for (let i = 0; i < MAXV; i++) voices.push(mkVoice());
+  let ageCounter = 0, l2ph = 0, l2Prev = 0, l2Next = 0, l2Hold = 0;
+
+  function noteOn(note) {
+    let v = voices.find(x => x.on && x.note === note);
+    if (!v) v = voices.find(x => !x.on);
+    if (!v) { // steal: the quietest released voice, else the oldest one
+      let best = null;
+      for (const x of voices) if (!x.gate && (!best || x.ev[3] < best.ev[3])) best = x;
+      if (!best) for (const x of voices) if (!best || x.age < best.age) best = x;
+      v = best;
+    }
+    const was = v.on;
+    v.note = note; v.f = 440 * Math.pow(2, (note - 69) / 12); v.gate = true; v.on = true; v.age = ++ageCounter;
+    for (let e = 0; e < 5; e++) { v.st[e] = 1; if (!was) v.ev[e] = 0; } // a stolen voice attacks from where it is: no click
+    if (!was) {
+      // Key-synced phase for one copy (every attack sounds the same, like CFS); random phases for unison copies.
+      for (let u = 0; u < MAXU; u++) for (let k = 0; k < 4; k++) v.ph[u * 4 + k] = uniN > 1 ? Math.random() : 0;
+      v.y1.fill(0); v.y2.fill(0); v.aL1 = v.aL2 = v.aR1 = v.aR2 = 0; v.l1 = 0; v.cc = 0;
+    }
+    if (l2Retrig) l2ph = 0;
+  }
+  function noteOff(note) {
+    for (const v of voices) if (v.on && v.gate && v.note === note) { v.gate = false; for (let e = 0; e < 5; e++) if (v.st[e]) v.st[e] = 3; }
+  }
+
+  function lfo2Value() {
+    switch (l2Shape) {
+      case 0: return sin1(l2ph);
+      case 1: return l2ph < 0.5 ? 4 * l2ph - 1 : 3 - 4 * l2ph;
+      case 2: return 2 * l2ph - 1;
+      case 3: return 1 - 2 * l2ph;
+      case 4: return l2ph < 0.5 ? 1 : -1;
+      case 5: return l2Hold;
+      case 6: { const t = 0.5 - 0.5 * Math.cos(Math.PI * l2ph); return l2Prev + (l2Next - l2Prev) * t; }
+    }
+    return 0;
+  }
+
+  const o = new Float32Array(4), lv = new Float32Array(4);
+  function process(L, R, n) {
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 4; k++) { lvS[k] = level[k] + (lvS[k] - level[k]) * sm; act[k] = (level[k] > 0 || lvS[k] > 1e-5 || k === solo) ? 1 : 0; }
+      cutS = cutT + (cutS - cutT) * sm; qS = qT + (qS - qT) * sm; outS = outT + (outS - outT) * sm;
+      // LFO 2 is global (one for all voices), like CFS's: it drives cutoff and FM index.
+      l2ph += l2Rate / sr;
+      if (l2ph >= 1) { l2ph -= Math.floor(l2ph); l2Prev = l2Next; l2Next = Math.random() * 2 - 1; l2Hold = Math.random() * 2 - 1; }
+      const lfo2 = lfo2Value();
+      const idxMul = Math.max(0, 1 + l2Idx * lfo2);
+      for (let k = 0; k < 4; k++) lv[k] = car[k] > 0 ? lvS[k] : lvS[k] * idxMul; // index = modulator levels only
+      let outL = 0, outR = 0;
+      for (let vi = 0; vi < MAXV; vi++) {
+        const v = voices[vi];
+        if (!v.on) continue;
+        const st = v.st, ev = v.ev;
+        for (let e = 0; e < 5; e++) { // ADSR: 1 attack (linear), 2 decay toward sustain (exponential), 3 release
+          let x = ev[e];
+          switch (st[e]) {
+            case 1: x += attInc[e]; if (x >= 1) { x = 1; st[e] = 2; } break;
+            case 2: x = sus[e] + (x - sus[e]) * decK[e]; if (sus[e] <= 0 && x < 1e-5) { x = 0; st[e] = 0; } break;
+            case 3: x *= relK[e]; if (x < 1e-5) { x = 0; st[e] = 0; } break;
+          }
+          ev[e] = x;
+        }
+        let vibF = 1; // LFO 1: one per voice, pitch vibrato in semitones
+        if (vib > 0) { v.l1 += l1Rate / sr; if (v.l1 >= 1) v.l1 -= 1; vibF = Math.pow(2, vib * sin1(v.l1) / 12); }
+        const base = v.f * vibF / sr;
+        let sL = 0, sR = 0;
+        for (let u = 0; u < uniN; u++) {
+          const fu = base * uDet[u], j = u * 4;
+          for (let k = 0; k < 4; k++) { // operators in order A, B, C, D: every forward edge reads this sample
+            if (!act[k]) { o[k] = 0; continue; }
+            // Self-feedback reads the operator's own previous output, averaged over two samples (CFS fm_voice.h).
+            let pm = fbk[k] * 0.5 * (v.y1[j + k] + v.y2[j + k]);
+            for (let s = 0; s < k; s++) pm += mod[s * 4 + k] * o[s];
+            const inc = fu * ratio[k];
+            let ph = v.ph[j + k] + inc; if (ph >= 1) ph -= Math.floor(ph); v.ph[j + k] = ph;
+            const y = lv[k] * ev[k] * wave(wv[k], ph + pm / TAU, inc < 0.5 ? inc : 0.5);
+            v.y2[j + k] = v.y1[j + k]; v.y1[j + k] = y; o[k] = y;
+          }
+          // "Hear the pusher": the soloed operator's plain sine at its own pitch, no carrier.
+          const c = solo >= 0 ? 0.7 * ev[solo] * sin1(v.ph[j + solo])
+                              : car[0] * o[0] + car[1] * o[1] + car[2] * o[2] + car[3] * o[3];
+          sL += c * panL[u]; sR += c * panR[u];
+        }
+        sL *= uNorm; sR *= uNorm;
+        if (fmode) { // TPT state-variable filter [ZAV], one per channel; coefficients every 8 samples
+          if ((v.cc++ & 7) === 0) {
+            const oct = cutS + fenv * ev[4] + l2Cut * lfo2 + ktrack * (v.note - 60) / 12;
+            const fc = Math.min(Math.max(Math.pow(2, oct), 20), sr * 0.45);
+            const g = Math.tan(Math.PI * fc / sr), k = 1 / qS;
+            v.a1 = 1 / (1 + g * (g + k)); v.a2 = g * v.a1; v.a3 = g * v.a2; v.k = k;
+          }
+          let v3 = sL - v.aL2, v1 = v.a1 * v.aL1 + v.a2 * v3, v2 = v.aL2 + v.a2 * v.aL1 + v.a3 * v3;
+          v.aL1 = 2 * v1 - v.aL1; v.aL2 = 2 * v2 - v.aL2;
+          sL = fmode === 1 ? v2 : fmode === 2 ? v.k * v1 : fmode === 3 ? sL - v.k * v1 - v2 : sL - v.k * v1;
+          v3 = sR - v.aR2; v1 = v.a1 * v.aR1 + v.a2 * v3; v2 = v.aR2 + v.a2 * v.aR1 + v.a3 * v3;
+          v.aR1 = 2 * v1 - v.aR1; v.aR2 = 2 * v2 - v.aR2;
+          sR = fmode === 1 ? v2 : fmode === 2 ? v.k * v1 : fmode === 3 ? sR - v.k * v1 - v2 : sR - v.k * v1;
+        }
+        const amp = 0.8 * outS; // a fixed "velocity" of 0.8: computer keys have no touch
+        outL += sL * amp; outR += sR * amp;
+      }
+      L[i] = outL; R[i] = outR;
+    }
+    // A voice ends when its carriers' envelopes have (or the soloed operator's has).
+    for (const v of voices) {
+      if (!v.on) continue;
+      let alive = false;
+      if (solo >= 0) alive = v.st[solo] !== 0;
+      else for (let k = 0; k < 4; k++) if (car[k] > 0 && level[k] > 0 && v.st[k] !== 0) alive = true;
+      if (!alive && !v.gate) v.on = false;
+      if (!alive && v.gate && v.st[0] + v.st[1] + v.st[2] + v.st[3] === 0) v.on = false;
+    }
+  }
+  function msg(m) {
+    if (m.t === 'patch') setPatch(m.p);
+    else if (m.t === 'on') noteOn(m.n);
+    else if (m.t === 'off') noteOff(m.n);
+    else if (m.t === 'all') for (const v of voices) { v.gate = false; for (let e = 0; e < 5; e++) if (v.st[e]) v.st[e] = 3; }
+  }
+  function status() { let n = 0; for (const v of voices) if (v.on) n++; return { voices: n }; }
+  return { msg, process, status };
+}
+
+/* =====================================================================================================
+   2. THE PATCH (plain units, like CFS's Patch) and the algorithms (core/include/fss/synth/algorithm.h)
+   ===================================================================================================== */
+const ALGS = [ // e = modulation edges [src, dst], c = carriers. Same 8 as CFS (the TX81Z/DX21 set).
+  { name: '1 stack: A>B>C>D*', e: [[0, 1], [1, 2], [2, 3]], c: [3] },
+  { name: '2 (A+B)>C>D*', e: [[0, 2], [1, 2], [2, 3]], c: [3] },
+  { name: '3 A + (B>C) > D*', e: [[1, 2], [0, 3], [2, 3]], c: [3] },
+  { name: '4 (A>B) + C > D*', e: [[0, 1], [1, 3], [2, 3]], c: [3] },
+  { name: '5 two stacks: A>B*, C>D*', e: [[0, 1], [2, 3]], c: [1, 3] },
+  { name: '6 A > B*, C*, D*', e: [[0, 1], [0, 2], [0, 3]], c: [1, 2, 3] },
+  { name: '7 A>B*, C*, D*', e: [[0, 1]], c: [1, 2, 3] },
+  { name: '8 organ: A* B* C* D*', e: [], c: [0, 1, 2, 3] },
+];
+const OPN = ['A', 'B', 'C', 'D'];
+const WAVES = ['Sine', 'Half sine', 'Abs sine', 'Quarter sine', 'Alt sine', 'Camel', 'Saw', 'Square', 'Triangle'];
+const SHAPES = ['Sine', 'Triangle', 'Saw up', 'Saw down', 'Square', 'Sample & hold', 'Smooth random'];
+const FMODES = ['Off', 'Low-pass', 'Band-pass', 'High-pass', 'Notch'];
+
+/** CFS's defaults (Patch{} in patch.h / the param table's `def` column). */
+function basePatch() {
+  return {
+    alg: 1, trim: 1,
+    ops: [0, 1, 2, 3].map(() => ({ ratio: 1, detune: 0, level: 1, fb: 0, wave: 0, a: 5, d: 300, s: 0.7, r: 300 })),
+    filter: { mode: 0, cutoff: 2000, q: 0.7071, env: 0, kt: 0, a: 1, d: 400, s: 0, r: 300 },
+    lfo1: { rate: 5, vib: 0 },
+    lfo2: { rate: 2, shape: 0, retrig: 0, cutoff: 0, index: 0 },
+    uni: { n: 1, det: 20, width: 80 },
+    fx: { chorus: { on: 0, rate: 0.6, depth: 3, mix: 50 },
+          delay: { on: 0, time: 375, fb: 35, mix: 25 },
+          reverb: { on: 0, decay: 2, mix: 25 } },
+  };
+}
+/** Where the lessons start: only Operator D sounds (a sine), C waits at Level 0 with a bell-ish ratio of 1.4,
+    and a small room is already on (moment 10 reveals it). Algorithm 1 with A and B at Level 0 is exactly how
+    CFS's FM bass, Reso pluck and Brass presets make a simple C > D pair. */
+function learnPatch() {
+  const p = basePatch();
+  p.ops[0].level = p.ops[1].level = 0;
+  Object.assign(p.ops[2], { ratio: 1.4, level: 0 });
+  Object.assign(p.ops[3], { a: 5, d: 600, s: 0.6, r: 500 });
+  Object.assign(p.fx.reverb, { on: 1, decay: 1.6, mix: 12 });
+  return p;
+}
+function clone(x) { return JSON.parse(JSON.stringify(x)); }
+function mergeInto(dst, src) { // fill a saved patch into the current shape (new fields keep their defaults)
+  for (const k in dst) {
+    if (!(k in src)) continue;
+    if (dst[k] && typeof dst[k] === 'object') mergeInto(dst[k], src[k]);
+    else if (typeof src[k] === typeof dst[k]) dst[k] = src[k];
+  }
+  return dst;
+}
+
+/* Approximations of four CFS factory presets (core/include/fss/synth/presets.h). Velocity sensitivity,
+   key level and key rate scaling are left out (computer keys have no velocity). `keys` are the few controls
+   that make each sound what it is. */
+const PRESETS = {
+  epiano: {
+    name: 'E-piano', oct: 0, build() {
+      const p = basePatch(); p.alg = 5; p.trim = 1.4;
+      Object.assign(p.ops[0], { ratio: 14, level: 1.6, a: 1, d: 180, s: 0, r: 100 });
+      Object.assign(p.ops[1], { level: 0.6, a: 1, d: 1200, s: 0, r: 300 });
+      Object.assign(p.ops[2], { level: 1.1, a: 1, d: 1500, s: 0.25, r: 300 });
+      Object.assign(p.ops[3], { level: 1.0, a: 2, d: 3000, s: 0.3, r: 400 });
+      return p;
+    },
+    keys: [['alg.pick', 'Algorithm 5, two stacks: A > B is the metal tine, C > D the warm body.'],
+           ['A.ratio', 'Operator A at Ratio 14: the tine\'s high clang.'],
+           ['A.d', 'A\'s Decay of 180 ms: the clang lasts only the first instant.'],
+           ['D.d', 'D\'s Decay of 3 s: the body keeps ringing.']],
+  },
+  bellhall: {
+    name: 'Bell hall', oct: 0, build() {
+      const p = basePatch(); p.alg = 5; p.trim = 1.6;
+      Object.assign(p.ops[0], { ratio: 3.5, level: 2.5, a: 1, d: 4000, s: 0, r: 2500 });
+      Object.assign(p.ops[1], { level: 1.0, a: 1, d: 7000, s: 0, r: 3000 });
+      Object.assign(p.ops[2], { ratio: 7, level: 1.8, a: 1, d: 60, s: 0, r: 60 });
+      Object.assign(p.ops[3], { ratio: 3, level: 0.35, a: 1, d: 2500, s: 0, r: 1500 });
+      Object.assign(p.fx.reverb, { on: 1, decay: 3, mix: 32 });
+      return p;
+    },
+    keys: [['A.ratio', 'Operator A at Ratio 3.5: Chowning\'s bell ratio, between whole numbers, so it clangs.'],
+           ['A.d', 'A\'s Decay of 4 s: the clang slowly mellows into a pure tone as it rings.'],
+           ['C.d', 'C\'s Decay of 60 ms: the strike.'],
+           ['reverb.mix', 'Reverb at 32 % with a 3 s decay: the hall.']],
+  },
+  supersaw: {
+    name: 'Supersaw', oct: 0, build() {
+      const p = basePatch(); p.trim = 0.9;
+      p.ops[0].level = p.ops[1].level = p.ops[2].level = 0;
+      Object.assign(p.ops[3], { level: 1, wave: 6, a: 8, d: 300, s: 1, r: 450 });
+      Object.assign(p.uni, { n: 7, det: 40, width: 100 });
+      Object.assign(p.filter, { mode: 1, cutoff: 6000, q: 0.7071, kt: 0.3 });
+      Object.assign(p.fx.reverb, { on: 1, decay: 2.5, mix: 20 });
+      return p;
+    },
+    keys: [['D.wave', 'One carrier, Operator D, with the Saw wave. No FM at all.'],
+           ['uni.n', 'Unison 7: seven copies of every note...'],
+           ['uni.det', '...spread over 40 cents, so they shimmer against each other.'],
+           ['reverb.mix', 'A little hall to glue it.']],
+  },
+  wobble: {
+    name: 'Wobble bass', oct: -1, build() {
+      const p = basePatch();
+      p.ops[0].level = p.ops[1].level = 0;
+      Object.assign(p.ops[2], { level: 3, fb: 0.9, a: 1, d: 350, s: 0.6, r: 80 });
+      Object.assign(p.ops[3], { level: 1, a: 2, d: 800, s: 0.7, r: 60 });
+      Object.assign(p.filter, { mode: 1, cutoff: 400, q: 6, kt: 0.5, a: 1, d: 300, s: 0, r: 200 });
+      Object.assign(p.lfo2, { rate: 3, shape: 1, retrig: 1, cutoff: 2.5 });
+      return p;
+    },
+    keys: [['lfo2.cutoff', 'LFO2 > cutoff of 2.5 octaves: the wobble.'],
+           ['lfo2.rate', 'LFO2 rate of 3 Hz, a triangle restarted on each note.'],
+           ['filter.q', 'Resonance 6: the vowel-like "wow".'],
+           ['C.fb', 'Feedback on Operator C: a saw-like pusher, so there\'s plenty for the filter to sweep.']],
+  },
+};
+
+/** The patch as the DSP core wants it: the algorithm turned into a matrix, everything in plain numbers. */
+function compile(p) {
+  const A = ALGS[p.alg - 1];
+  const mod = new Array(16).fill(0); A.e.forEach(([s, d]) => { mod[s * 4 + d] = 1; });
+  const car = [0, 0, 0, 0]; A.c.forEach(c => { car[c] = 1 / A.c.length; }); // 1/N carriers, like CFS
+  return {
+    mod, car,
+    ratio: p.ops.map(o => o.ratio * Math.pow(2, (o.detune || 0) / 1200)),
+    level: p.ops.map(o => o.level), fb: p.ops.map(o => o.fb), wave: p.ops.map(o => o.wave),
+    env: [...p.ops.map(o => [o.a, o.d, o.s, o.r]), [p.filter.a, p.filter.d, p.filter.s, p.filter.r]],
+    fmode: p.filter.mode, cutoff: p.filter.cutoff, q: p.filter.q, fenv: p.filter.env, kt: p.filter.kt,
+    l1r: p.lfo1.rate, vib: p.lfo1.vib, l2r: p.lfo2.rate, l2s: p.lfo2.shape, l2t: p.lfo2.retrig,
+    l2c: p.lfo2.cutoff, l2i: p.lfo2.index,
+    un: p.uni.n, ud: p.uni.det, uw: p.uni.width,
+    solo: UI.solo ? 2 : -1,
+    out: 0.28 * (p.trim || 1),
+  };
+}
+
+/* =====================================================================================================
+   3. AUDIO GRAPH: synth -> chorus -> delay -> reverb (CFS's FX order) -> limiter -> soft clip -> volume
+   ===================================================================================================== */
+const AU = { ctx: null, ready: false, starting: null, post: null, queue: [], kind: '', statusFn: null };
+
+function eqPower(mix) { const m = Math.min(Math.max(mix / 100, 0), 1); return [Math.cos(m * Math.PI / 2), Math.sin(m * Math.PI / 2)]; }
+
+function makeIR(ctx, decayS) {
+  // A stereo burst of noise that dies away by 60 dB in `decayS` seconds (CFS's Reverb decay is the RT60), and
+  // gets duller as it goes (a one-pole low-pass that closes over time: highs die faster, like CFS's damping).
+  const sr = ctx.sampleRate, len = Math.floor(Math.min(10, decayS * 1.3 + 0.1) * sr);
+  const buf = ctx.createBuffer(2, len, sr);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c); let y = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr, amp = Math.pow(10, -3 * t / decayS);
+      const a = 0.85 * Math.pow(0.25, t / decayS) + 0.04;
+      y += a * ((Math.random() * 2 - 1) - y);
+      d[i] = y * amp * Math.min(1, i / (sr * 0.004));
+    }
+  }
+  return buf;
+}
+
+function buildAudio() {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+  AU.ctx = ctx;
+  const g = () => ctx.createGain();
+  AU.synthOut = g();
+  // Analysers: the scope watches the synth itself (before the effects, so the wave stays readable).
+  AU.scopeA = ctx.createAnalyser(); AU.scopeA.fftSize = 2048;
+  AU.specA = ctx.createAnalyser(); AU.specA.fftSize = 8192; AU.specA.smoothingTimeConstant = 0.6;
+  AU.synthOut.connect(AU.scopeA); AU.synthOut.connect(AU.specA);
+
+  // Chorus: two short delay lines whose delay times a slow LFO moves in opposite directions (left vs right).
+  const ch = { dry: g(), wet: g(), out: g() };
+  AU.synthOut.connect(ch.dry).connect(ch.out);
+  const sp = ctx.createChannelSplitter(2), mg = ctx.createChannelMerger(2);
+  AU.synthOut.connect(sp);
+  ch.lfo = ctx.createOscillator(); ch.dL = ctx.createDelay(0.1); ch.dR = ctx.createDelay(0.1);
+  ch.dL.delayTime.value = ch.dR.delayTime.value = 0.010;
+  ch.gL = g(); ch.gR = g();
+  ch.lfo.connect(ch.gL).connect(ch.dL.delayTime); ch.lfo.connect(ch.gR).connect(ch.dR.delayTime);
+  sp.connect(ch.dL, 0); sp.connect(ch.dR, 1); ch.dL.connect(mg, 0, 0); ch.dR.connect(mg, 0, 1);
+  mg.connect(ch.wet).connect(ch.out); ch.lfo.start();
+  AU.ch = ch;
+
+  // Delay: ping-pong. The mono sum goes left, every repeat crosses to the other side, getting duller.
+  const dl = { dry: g(), wet: g(), out: g(), sum: g(), fb1: g(), fb2: g() };
+  dl.sum.channelCount = 1; dl.sum.channelCountMode = 'explicit';
+  ch.out.connect(dl.dry).connect(dl.out);
+  ch.out.connect(dl.sum);
+  dl.dL = ctx.createDelay(2.5); dl.dR = ctx.createDelay(2.5);
+  dl.damp = ctx.createBiquadFilter(); dl.damp.type = 'lowpass'; dl.damp.frequency.value = 6000;
+  dl.sum.connect(dl.dL); dl.dL.connect(dl.fb1).connect(dl.dR); dl.dR.connect(dl.damp).connect(dl.fb2).connect(dl.dL);
+  const mg2 = ctx.createChannelMerger(2); dl.dL.connect(mg2, 0, 0); dl.dR.connect(mg2, 0, 1);
+  mg2.connect(dl.wet).connect(dl.out);
+  AU.dl = dl;
+
+  // Reverb: a convolver with a generated room; two of them, cross-faded when Decay changes (no glitch).
+  const rv = { dry: g(), wet: g(), out: g(), pre: ctx.createDelay(0.3), cA: ctx.createConvolver(), cB: ctx.createConvolver(), gA: g(), gB: g(), useA: true, decay: 0 };
+  rv.pre.delayTime.value = 0.010; // CFS's default predelay
+  dl.out.connect(rv.dry).connect(rv.out);
+  dl.out.connect(rv.pre); rv.pre.connect(rv.cA).connect(rv.gA).connect(rv.wet); rv.pre.connect(rv.cB).connect(rv.gB).connect(rv.wet);
+  rv.gB.gain.value = 0; rv.wet.connect(rv.out);
+  AU.rv = rv;
+
+  // Safe ears: a fast limiter, then a soft clip above 0.8, then the volume (so the volume only scales).
+  const lim = ctx.createDynamicsCompressor();
+  lim.threshold.value = -10; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.15;
+  const clip = ctx.createWaveShaper(); const curve = new Float32Array(1025);
+  for (let i = 0; i < 1025; i++) { const x = i / 512 - 1, a = Math.abs(x); curve[i] = Math.sign(x) * (a < 0.8 ? a : 0.8 + 0.2 * Math.tanh((a - 0.8) / 0.2)); }
+  clip.curve = curve; clip.oversample = '2x';
+  AU.master = g(); AU.master.gain.value = 0;
+  AU.levelA = ctx.createAnalyser(); AU.levelA.fftSize = 1024;
+  rv.out.connect(lim).connect(clip).connect(AU.master);
+  AU.master.connect(AU.levelA); AU.master.connect(ctx.destination);
+  applyFx(true);
+  setVolume(S.vol, 0.4); // fade in from silence
+}
+
+function applyFx(force) {
+  if (!AU.ctx) return;
+  const t = AU.ctx.currentTime, tc = force ? 0.001 : 0.03, fx = P.fx;
+  const set = (param, v) => param.setTargetAtTime(v, t, tc);
+  let [d, w] = fx.chorus.on ? eqPower(fx.chorus.mix) : [1, 0];
+  set(AU.ch.dry.gain, d); set(AU.ch.wet.gain, w);
+  set(AU.ch.lfo.frequency, fx.chorus.rate);
+  set(AU.ch.gL.gain, fx.chorus.depth / 2000); set(AU.ch.gR.gain, -fx.chorus.depth / 2000);
+  [d, w] = fx.delay.on ? eqPower(fx.delay.mix) : [1, 0];
+  set(AU.dl.dry.gain, d); set(AU.dl.wet.gain, w);
+  set(AU.dl.dL.delayTime, fx.delay.time / 1000); set(AU.dl.dR.delayTime, fx.delay.time / 1000);
+  set(AU.dl.fb1.gain, fx.delay.fb / 100); set(AU.dl.fb2.gain, fx.delay.fb / 100);
+  [d, w] = fx.reverb.on ? eqPower(fx.reverb.mix) : [1, 0];
+  set(AU.rv.dry.gain, d); set(AU.rv.wet.gain, w * 1.4);
+  if (Math.abs(fx.reverb.decay - AU.rv.decay) > 0.01) { // a new room: build it a moment after the knob stops
+    clearTimeout(AU.rvT);
+    const build = () => {
+      const rv = AU.rv; rv.decay = P.fx.reverb.decay;
+      const next = rv.useA ? rv.cB : rv.cA, ng = rv.useA ? rv.gB : rv.gA, og = rv.useA ? rv.gA : rv.gB;
+      next.buffer = makeIR(AU.ctx, rv.decay);
+      const n = AU.ctx.currentTime; ng.gain.setTargetAtTime(1, n, 0.05); og.gain.setTargetAtTime(0, n, 0.05);
+      rv.useA = !rv.useA;
+    };
+    if (force) build(); else AU.rvT = setTimeout(build, 180);
+  }
+}
+
+function setVolume(v, tc = 0.03) {
+  S.vol = v;
+  if (AU.master) AU.master.gain.setTargetAtTime(v * v, AU.ctx.currentTime, tc);
+}
+
+async function startSynthNode() {
+  const ctx = AU.ctx;
+  let node = null;
+  try {
+    if (!ctx.audioWorklet) throw new Error('no AudioWorklet');
+    if (location.hash === '#scriptprocessor') throw new Error('forced by #scriptprocessor'); // to test the fallback
+    const src = makeCore.toString() + `
+class CfsFirstSounds extends AudioWorkletProcessor {
+  constructor() { super(); this.core = makeCore(sampleRate); this.n = 0; this.port.onmessage = e => this.core.msg(e.data); }
+  process(inputs, outputs) {
+    const o = outputs[0]; this.core.process(o[0], o[1] || o[0], o[0].length);
+    if ((this.n += o[0].length) >= 4096) { this.n = 0; this.port.postMessage(this.core.status()); }
+    return true;
+  }
+}
+registerProcessor('cfs-first-sounds', CfsFirstSounds);`;
+    const url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+    await ctx.audioWorklet.addModule(url);
+    node = new AudioWorkletNode(ctx, 'cfs-first-sounds', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+    node.port.onmessage = e => { AU.status = e.data; };
+    AU.post = m => node.port.postMessage(m);
+    AU.kind = 'AudioWorklet';
+  } catch (err) {
+    // Fallback: the same core on the main thread (works everywhere, but can crackle when the page is busy).
+    const core = makeCore(ctx.sampleRate);
+    node = ctx.createScriptProcessor(1024, 1, 2);
+    node.onaudioprocess = ev => { const b = ev.outputBuffer; core.process(b.getChannelData(0), b.getChannelData(1), b.length); };
+    AU.post = m => core.msg(m);
+    AU.statusFn = () => core.status();
+    AU.kind = 'ScriptProcessor (' + (err && err.message ? err.message : 'worklet refused') + ')';
+  }
+  node.connect(AU.synthOut);
+  AU.node = node;
+  AU.post({ t: 'patch', p: compile(P) });
+  for (const m of AU.queue) AU.post(m);
+  AU.queue = []; AU.ready = true;
+  const pill = document.getElementById('audioPill');
+  pill.textContent = 'Sound on'; pill.classList.add('live'); pill.title = 'Engine: ' + AU.kind;
+}
+
+function ensureAudio() {
+  if (AU.ctx) { if (AU.ctx.state === 'suspended') AU.ctx.resume(); return AU.starting; }
+  try { buildAudio(); } catch (e) { console.warn('Web Audio unavailable', e); return null; }
+  AU.ctx.resume();
+  AU.starting = startSynthNode();
+  return AU.starting;
+}
+function send(m) { if (AU.ready) AU.post(m); else AU.queue.push(m); }
+let patchQueued = false;
+function sendPatch() { // at most once per frame, however fast a knob moves
+  if (patchQueued) return; patchQueued = true;
+  requestAnimationFrame(() => { patchQueued = false; if (AU.ready) AU.post({ t: 'patch', p: compile(P) }); applyFx(false); });
+}
+
+/* =====================================================================================================
+   4. STATE (remembered in the browser when it can be; everything works without it)
+   ===================================================================================================== */
+const STORE = 'cfs-first-sounds-v1';
+const S = { cur: 0, maxSeen: 0, done: {}, step: {}, setup: {}, tricks: {}, opened: {}, ch: {}, chActive: 'bell', extra: [], free: false, morph: 0.5, oct: 4, vol: 0.7, patch: null, yours: null, preset: null, hl: [] };
+const UI = { solo: false };
+const T = { notes: 0, stepNotes: 0, soloHeard: false, afterSolo: false, whole: new Set(), freeMoved: false, morphMin: 1, morphMax: 0, rate0: null, lowNote: false };
+let P = learnPatch();
+(function load() {
+  try {
+    const j = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (j && j.v === 1) {
+      for (const k of Object.keys(S)) if (k in j) S[k] = j[k];
+      if (j.patch) P = mergeInto(learnPatch(), j.patch);
+      if (j.yours) S.yours = mergeInto(learnPatch(), j.yours);
+    }
+  } catch (e) { /* private window or blocked storage: start fresh */ }
+})();
+let saveT = 0;
+function save() {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => { try { localStorage.setItem(STORE, JSON.stringify(Object.assign({}, S, { v: 1, patch: P }))); } catch (e) { /* fine */ } }, 400);
+}
+
+/* =====================================================================================================
+   5. CONTROLS: names, ranges and skews from params.h. `nb` = which moment or secret names it.
+      Until then the control shows a plain-words label (`plain`), after it the CFS caption.
+   ===================================================================================================== */
+const CTRL = {};
+function ctl(id, o) { CTRL[id] = Object.assign({ id, kind: 'knob' }, o); }
+OPN.forEach((L, k) => {
+  const panel = 'op' + L, base = 'ops.' + k + '.';
+  const env = k === 2 ? 'm6' : (k === 3 ? 'm5' : 't6');
+  const nbOf = m => (k < 2 ? 't6' : m);
+  ctl(L + '.wave', { kind: 'select', panel, name: 'Wave', path: base + 'wave', options: WAVES, def: 0, nb: k < 2 ? 't6' : 't3', plain: 'shape' });
+  ctl(L + '.ratio', { panel, name: 'Ratio', path: base + 'ratio', min: 0.125, max: 32, def: 1, skew: 'exp', unit: 'x', nb: nbOf('m4'), plain: 'speed', ratio: true });
+  ctl(L + '.level', { panel, name: 'Level', path: base + 'level', min: 0, max: 8, def: 1, skew: 'pow2', unit: '', nb: nbOf('m2'), plain: k === 3 ? 'loudness' : 'brightness' });
+  ctl(L + '.fb', { panel, name: 'Feedback', path: base + 'fb', min: 0, max: 4, def: 0, skew: 'lin', unit: '', nb: 't1', plain: 'self-push' });
+  ctl(L + '.a', { panel, name: 'Attack', path: base + 'a', min: 1, max: 10000, def: 5, skew: 'exp', unit: 'ms', nb: env, plain: 'fade in' });
+  ctl(L + '.d', { panel, name: 'Decay', path: base + 'd', min: 1, max: 30000, def: 300, skew: 'exp', unit: 'ms', nb: env, plain: 'fall' });
+  ctl(L + '.s', { panel, name: 'Sustain', path: base + 's', min: 0, max: 1, def: 0.7, skew: 'lin', unit: '', nb: env, plain: 'hold level' });
+  ctl(L + '.r', { panel, name: 'Release', path: base + 'r', min: 1, max: 30000, def: 300, skew: 'exp', unit: 'ms', nb: env, plain: 'fade out' });
+});
+ctl('C.solo', { kind: 'button', panel: 'opC', name: 'Hear the pusher', nb: 'm3', plain: 'Hear the pusher' });
+ctl('C.free', { kind: 'switch', panel: 'opC', name: 'Free', nb: 'm4', plain: 'Free', ui: 'free' });
+ctl('D.morph', { kind: 'morph', panel: 'opD', name: 'Pluck / Pad', nb: 'm5', plain: 'Pluck / Pad' });
+ctl('alg.pick', { kind: 'algs', panel: 'alg', name: 'Algorithm', path: 'alg', nb: 't6', plain: 'wiring' });
+ctl('filter.mode', { kind: 'select', panel: 'filter', name: 'Filter', path: 'filter.mode', options: FMODES, def: 0, nb: 'm7', plain: 'type' });
+ctl('filter.cutoff', { panel: 'filter', name: 'Cutoff', path: 'filter.cutoff', min: 20, max: 20000, def: 2000, skew: 'exp', unit: 'Hz', nb: 'm7', plain: 'darkness' });
+ctl('filter.q', { panel: 'filter', name: 'Resonance', path: 'filter.q', min: 0.5, max: 25, def: 0.7071, skew: 'exp', unit: 'Q', nb: 't4', plain: 'ring' });
+ctl('filter.env', { panel: 'filter', name: 'Env amount', path: 'filter.env', min: -8, max: 8, def: 0, skew: 'lin', unit: 'oct', nb: 'm7', plain: 'opening' });
+ctl('filter.kt', { panel: 'filter', name: 'Key track', path: 'filter.kt', min: 0, max: 1, def: 0, skew: 'lin', unit: '', nb: 'm7', plain: 'follow keys' });
+ctl('filter.a', { panel: 'filter', name: 'F attack', path: 'filter.a', min: 1, max: 10000, def: 1, skew: 'exp', unit: 'ms', nb: 'm7', plain: 'open time' });
+ctl('filter.d', { panel: 'filter', name: 'F decay', path: 'filter.d', min: 1, max: 30000, def: 400, skew: 'exp', unit: 'ms', nb: 'm7', plain: 'closing time' });
+ctl('filter.s', { panel: 'filter', name: 'F sustain', path: 'filter.s', min: 0, max: 1, def: 0, skew: 'lin', unit: '', nb: 'm7', plain: 'held opening' });
+ctl('filter.r', { panel: 'filter', name: 'F release', path: 'filter.r', min: 1, max: 30000, def: 300, skew: 'exp', unit: 'ms', nb: 'm7', plain: 'close after' });
+ctl('lfo1.rate', { panel: 'lfo1', name: 'LFO1 rate', path: 'lfo1.rate', min: 0.05, max: 20, def: 5, skew: 'exp', unit: 'Hz', nb: 't5', plain: 'speed' });
+ctl('lfo1.vib', { panel: 'lfo1', name: 'Vibrato', path: 'lfo1.vib', min: 0, max: 12, def: 0, skew: 'pow2', unit: 'st', nb: 't5', plain: 'wobble pitch' });
+ctl('lfo2.rate', { panel: 'lfo2', name: 'LFO2 rate', path: 'lfo2.rate', min: 0.05, max: 20, def: 2, skew: 'exp', unit: 'Hz', nb: 'm8', plain: 'speed' });
+ctl('lfo2.shape', { kind: 'select', panel: 'lfo2', name: 'LFO2 shape', path: 'lfo2.shape', options: SHAPES, def: 0, nb: 'm8', plain: 'shape' });
+ctl('lfo2.retrig', { kind: 'switch', panel: 'lfo2', name: 'LFO2 retrig', path: 'lfo2.retrig', nb: 'm8', plain: 'restart each note' });
+ctl('lfo2.cutoff', { panel: 'lfo2', name: 'LFO2 > cutoff', path: 'lfo2.cutoff', min: 0, max: 6, def: 0, skew: 'pow2', unit: 'oct', nb: 'm8', plain: 'wobble' });
+ctl('uni.n', { panel: 'uni', name: 'Unison', path: 'uni.n', min: 1, max: 8, def: 1, skew: 'step', unit: 'n', nb: 'm9', plain: 'copies' });
+ctl('uni.det', { panel: 'uni', name: 'Unison detune', path: 'uni.det', min: 0, max: 100, def: 20, skew: 'lin', unit: 'cents', nb: 'm9', plain: 'spread' });
+ctl('uni.width', { panel: 'uni', name: 'Unison width', path: 'uni.width', min: 0, max: 100, def: 80, skew: 'lin', unit: '%', nb: 'm9', plain: 'width' });
+ctl('chorus.on', { kind: 'switch', panel: 'chorus', name: 'Chorus on', path: 'fx.chorus.on', nb: 'm10', plain: 'on' });
+ctl('chorus.rate', { panel: 'chorus', name: 'Chorus rate', path: 'fx.chorus.rate', min: 0.05, max: 5, def: 0.6, skew: 'exp', unit: 'Hz', nb: 'm10', plain: 'speed' });
+ctl('chorus.depth', { panel: 'chorus', name: 'Chorus depth', path: 'fx.chorus.depth', min: 0, max: 10, def: 3, skew: 'lin', unit: 'ms', nb: 'm10', plain: 'depth' });
+ctl('chorus.mix', { panel: 'chorus', name: 'Chorus mix', path: 'fx.chorus.mix', min: 0, max: 100, def: 50, skew: 'lin', unit: '%', nb: 'm10', plain: 'amount' });
+ctl('delay.on', { kind: 'switch', panel: 'delay', name: 'Delay on', path: 'fx.delay.on', nb: 'm10', plain: 'on' });
+ctl('delay.time', { panel: 'delay', name: 'Delay time', path: 'fx.delay.time', min: 1, max: 2000, def: 375, skew: 'exp', unit: 'ms', nb: 'm10', plain: 'gap' });
+ctl('delay.fb', { panel: 'delay', name: 'Delay feedback', path: 'fx.delay.fb', min: 0, max: 95, def: 35, skew: 'lin', unit: '%', nb: 'm10', plain: 'repeats' });
+ctl('delay.mix', { panel: 'delay', name: 'Delay mix', path: 'fx.delay.mix', min: 0, max: 100, def: 25, skew: 'lin', unit: '%', nb: 'm10', plain: 'amount' });
+ctl('reverb.on', { kind: 'switch', panel: 'reverb', name: 'Reverb on', path: 'fx.reverb.on', nb: 'm10', plain: 'on' });
+ctl('reverb.decay', { panel: 'reverb', name: 'Reverb decay', path: 'fx.reverb.decay', min: 0.1, max: 20, def: 2, skew: 'exp', unit: 's', nb: 'm10', plain: 'room size' });
+ctl('reverb.mix', { panel: 'reverb', name: 'Reverb mix', path: 'fx.reverb.mix', min: 0, max: 100, def: 25, skew: 'lin', unit: '%', nb: 'm10', plain: 'amount' });
+
+// Panels in the rack, in signal-flow order. Titles are the CFS editor's; `page` is where they live there.
+const PANELS = [
+  { id: 'alg', cfs: 'Algorithm', plain: 'wiring', nb: 't6', page: 'Synth page, left' },
+  { id: 'opA', cfs: 'Operator A', plain: 'tone A', nb: 'm3', page: 'Synth page', op: 0, order: ['A.wave', 'A.ratio', 'A.level', 'A.fb', 'A.a', 'A.d', 'A.s', 'A.r'] },
+  { id: 'opB', cfs: 'Operator B', plain: 'tone B', nb: 'm3', page: 'Synth page', op: 1, order: ['B.wave', 'B.ratio', 'B.level', 'B.fb', 'B.a', 'B.d', 'B.s', 'B.r'] },
+  { id: 'opC', cfs: 'Operator C', plain: 'the pusher', nb: 'm3', page: 'Synth page', op: 2, order: ['C.solo', 'C.wave', 'C.ratio', 'C.free', 'C.level', 'C.fb', 'C.a', 'C.d', 'C.s', 'C.r'] },
+  { id: 'opD', cfs: 'Operator D', plain: 'the tone', nb: 'm3', page: 'Synth page', op: 3, order: ['D.wave', 'D.ratio', 'D.level', 'D.fb', 'D.morph', 'D.a', 'D.d', 'D.s', 'D.r'] },
+  { id: 'filter', cfs: 'Filter', plain: 'darkness', nb: 'm7', page: 'Synth page, right', order: ['filter.mode', 'filter.cutoff', 'filter.q', 'filter.env', 'filter.kt', 'filter.a', 'filter.d', 'filter.s', 'filter.r'] },
+  { id: 'lfo1', cfs: 'LFO 1 (vibrato)', plain: 'singing', nb: 't5', page: 'Synth page, right', order: ['lfo1.rate', 'lfo1.vib'] },
+  { id: 'lfo2', cfs: 'LFO 2 (filter, index)', plain: 'the wobbler', nb: 'm8', page: 'Synth page, right', order: ['lfo2.rate', 'lfo2.shape', 'lfo2.retrig', 'lfo2.cutoff'] },
+  { id: 'uni', cfs: 'Unison', plain: 'copies', nb: 'm9', page: 'Synth page, left', order: ['uni.n', 'uni.det', 'uni.width'] },
+  { id: 'chorus', cfs: 'Chorus', plain: 'shimmer', nb: 'm10', page: 'FX page', order: ['chorus.on', 'chorus.rate', 'chorus.depth', 'chorus.mix'] },
+  { id: 'delay', cfs: 'Delay', plain: 'echo', nb: 'm10', page: 'FX page', order: ['delay.on', 'delay.time', 'delay.fb', 'delay.mix'] },
+  { id: 'reverb', cfs: 'Reverb', plain: 'the room', nb: 'm10', page: 'FX page', order: ['reverb.on', 'reverb.decay', 'reverb.mix'] },
+];
+const PANEL_OF = {}; PANELS.forEach(p => { PANEL_OF[p.id] = p; });
+const GROUP_NAME = { filter: 'Filter', lfo1: 'LFO 1 (vibrato)', lfo2: 'LFO 2 (filter, index)', uni: 'Unison', chorus: 'Chorus', delay: 'Delay', reverb: 'Reverb' };
+
+/** The editor's caption rule (editor_ui.cpp caption()): drop the prefix the panel already says. */
+function caption(c) {
+  let n = c.name;
+  for (const pre of ['LFO1 ', 'LFO2 ', 'F ']) if (n.startsWith(pre)) { n = n.slice(pre.length); break; }
+  const gname = GROUP_NAME[c.panel];
+  if (gname && n.length > gname.length + 1 && n.startsWith(gname + ' ')) n = n.slice(gname.length + 1);
+  return n.charAt(0).toUpperCase() + n.slice(1);
+}
+
+function getPath(path) { return path.split('.').reduce((o, k) => o[k], P); }
+function setPath(path, v) { const ks = path.split('.'); const last = ks.pop(); ks.reduce((o, k) => o[k], P)[last] = v; }
+function valueOf(c) {
+  if (c.ui === 'free') return S.free ? 1 : 0;
+  if (c.kind === 'morph') return S.morph;
+  return c.path ? getPath(c.path) : 0;
+}
+function toNorm(c, v) {
+  switch (c.skew) {
+    case 'exp': return Math.log(v / c.min) / Math.log(c.max / c.min);
+    case 'pow2': return Math.sqrt(Math.max(0, (v - c.min) / (c.max - c.min)));
+    default: return (v - c.min) / (c.max - c.min);
+  }
+}
+function fromNorm(c, x) {
+  x = Math.min(Math.max(x, 0), 1);
+  let v;
+  switch (c.skew) {
+    case 'exp': v = c.min * Math.pow(c.max / c.min, x); break;
+    case 'pow2': v = c.min + (c.max - c.min) * x * x; break;
+    default: v = c.min + (c.max - c.min) * x;
+  }
+  if (c.skew === 'step') v = Math.round(v);
+  return v;
+}
+/** CFS's snapRatio (editor_ui.cpp): the nearest of 1/8, 1/4, 1/2, 1..32, measured in log distance. */
+function snapRatio(r) {
+  let best = 1, bd = 1e9;
+  for (const c of [0.125, 0.25, 0.5, ...Array.from({ length: 32 }, (_, i) => i + 1)]) {
+    const d = Math.abs(Math.log(r / c)); if (d < bd) { bd = d; best = c; }
+  }
+  return best;
+}
+const SNAPS = [0.125, 0.25, 0.5, ...Array.from({ length: 32 }, (_, i) => i + 1)];
+/** One click of the wheel or an arrow key on a snapped Ratio: the next snap point up or down. */
+function nextSnap(r, dir) {
+  const i = SNAPS.indexOf(snapRatio(r));
+  return SNAPS[Math.min(SNAPS.length - 1, Math.max(0, i + (dir > 0 ? 1 : -1)))];
+}
+const isWhole = r =>Math.abs(r - Math.round(r)) < 0.005 && r >= 1;
+function fmt(c, v) {
+  switch (c.unit) {
+    case 'ms': return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + ' s' : Math.round(v) + ' ms';
+    case 'Hz': return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + ' kHz' : (v < 10 ? v.toFixed(2) : Math.round(v)) + ' Hz';
+    case 'x': return (Math.abs(v - Math.round(v)) < 0.005 ? Math.round(v).toString() : v < 1 ? v.toFixed(3).replace(/0+$/, '') : v.toFixed(2)) + '×';
+    case 'oct': return (v > 0.005 ? '+' : '') + v.toFixed(1) + ' oct';
+    case 'st': return v.toFixed(2) + ' st';
+    case '%': return Math.round(v) + ' %';
+    case 'cents': return Math.round(v) + ' ct';
+    case 's': return v.toFixed(v < 10 ? 1 : 0) + ' s';
+    case 'Q': return v.toFixed(1);
+    case 'n': return v === 1 ? 'off (1)' : v + ' copies';
+    default: return v.toFixed(2);
+  }
+}
+
+/* =====================================================================================================
+   6. MOMENTS, SECRETS, CHALLENGES
+   ===================================================================================================== */
+const C = () => P.ops[2], D = () => P.ops[3];
+const MOMENTS = [
+  { id: 'm1', title: 'Play a note', focus: 'ops', focusOp: 3,
+    steps: [{ say: 'Press <b>A S D F G H J K</b> on your keyboard, or tap the keys at the bottom.', check: () => T.notes > 0 }],
+    named: 'That smooth, plain tone is where every CFS sound starts. Now let\'s bend it.',
+    wonder: 'you press Z or X? (They move the keys an octave down or up.)' },
+  { id: 'm2', title: 'One knob, a bell', focus: 'ops', focusOp: 2,
+    setup() { C().level = 0; },
+    steps: [{ say: 'Drag the glowing knob up (or scroll on it), then play again.', reveal: ['C.level'], spot: ['C.level'],
+      check: () => C().level >= 1.5 && T.stepNotes > 0 }],
+    named: 'That knob is called <em>Level</em>. Turning it up made the plain tone bright and bell-like. But where does the brightness come from?',
+    wonder: 'you take it all the way to 8?' },
+  { id: 'm3', title: 'Who\'s pushing?', focus: 'ops', focusOp: 2,
+    setup() { if (C().level < 1.5) C().level = 2.5; },
+    steps: [
+      { say: 'The brightness comes from a second tone, pushing the first one. Switch on <b>Hear the pusher</b> and play.', reveal: ['C.solo'], spot: ['C.solo'], check: () => T.soloHeard },
+      { say: 'That\'s the pusher on its own. Now switch it off, play again, and watch the wave bend.', spot: ['C.solo'], check: () => T.afterSolo },
+    ],
+    named: 'The pusher is <em>Operator C</em>, a <em>modulator</em>: you never hear it directly, it pushes the wave you do hear back and forth. That one is <em>Operator D</em>, the <em>carrier</em>. On a modulator, <em>Level</em> means how hard it pushes.',
+    wonder: 'the pusher pushes harder at a low note than a high one? (Same Level, same brightness: try it.)' },
+  { id: 'm4', title: 'Ratio', focus: 'ops', focusOp: 2,
+    setup() { if (C().level < 1.5) C().level = 2.5; },
+    steps: [
+      { say: 'The pusher runs 1.4 times as fast as the note: that\'s the bell. Drag the glowing knob and try two whole numbers (it clicks to them).', reveal: ['C.ratio'], spot: ['C.ratio'], check: () => T.whole.size >= 2 },
+      { say: 'Whole numbers sound musical. Now switch on <b>Free</b> and try values between them.', reveal: ['C.free'], spot: ['C.free', 'C.ratio'],
+        check: () => S.free && T.freeMoved && Math.abs(C().ratio - Math.round(C().ratio)) >= 0.1 },
+    ],
+    named: 'That\'s <em>Ratio</em>. Between whole numbers the overtones stop lining up with the note (watch the spectrum lines), and it sounds metallic. In CFS, Ratio clicks to whole numbers too; hold <b>Ctrl</b> while dragging for the values between.',
+    wonder: 'some ratio between 3 and 4 sounds like a church bell?' },
+  { id: 'm5', title: 'A note\'s life', focus: 'ops', focusOp: 3,
+    steps: [{ say: 'Slide from Pluck to Pad, playing a note at each end.', reveal: ['D.morph', 'D.a', 'D.d', 'D.s', 'D.r'], spot: ['D.morph'],
+      check: () => T.morphMin <= 0.1 && T.morphMax >= 0.9 }],
+    named: 'The slider moved four knobs: <em>Attack</em>, <em>Decay</em>, <em>Sustain</em>, <em>Release</em>, Operator D\'s <em>envelope</em>. In CFS every operator has one, and a carrier\'s envelope is the note\'s volume over time.',
+    wonder: 'you set a long Release and play fast?' },
+  { id: 'm6', title: 'Bright at the start', focus: 'ops', focusOp: 2,
+    setup() { Object.assign(C(), { a: 1, d: 8000, s: 0 }); if (C().level < 2) C().level = 2.5; },
+    steps: [{ say: 'The pusher has its own envelope. Drag its Decay down and play: each note starts bright, then mellows.',
+      note: 'I set its Sustain to 0, so Decay alone decides how long the brightness lasts.',
+      reveal: ['C.a', 'C.d', 'C.s', 'C.r'], spot: ['C.d'], check: () => C().d <= 700 && C().s <= 0.3 }],
+    named: 'A modulator\'s envelope shapes <em>brightness</em> over time, not loudness. It\'s the trick inside CFS\'s E-piano, Bell and Marimba.',
+    wonder: 'the pusher\'s Attack is slow instead? (A sound that gets brighter as it goes: that\'s CFS\'s Brass.)' },
+  { id: 'm7', title: 'Darken, then move', focus: 'filter',
+    setup() {
+      Object.assign(P.filter, { mode: 1, cutoff: 8000, env: 0 });
+      if (C().s < 0.6) C().s = 0.7; if (C().level < 2.5) C().level = 2.5; if (D().s < 0.5) D().s = 0.6;
+    },
+    steps: [
+      { say: 'Hold a note and drag the glowing knob down.', note: 'I turned the pusher bright again, so there\'s something to darken.',
+        reveal: ['filter.mode', 'filter.cutoff'], spot: ['filter.cutoff'], check: () => P.filter.mode > 0 && P.filter.cutoff <= 1000 },
+      { say: 'Now turn up the new knob: every note opens up, then closes again.', reveal: ['filter.env', 'filter.d'], spot: ['filter.env'],
+        check: () => P.filter.env >= 2 },
+    ],
+    named: 'That\'s the <em>Filter</em>. <em>Cutoff</em> sets how dark it is; <em>Env amount</em> opens it on every note, and the filter\'s own <em>Decay</em> closes it again. Each note gets its own filter, as in CFS.',
+    wonder: 'you make the filter\'s Decay very short?' },
+  { id: 'm8', title: 'Wobble', focus: 'lfo2',
+    setup() {
+      // A little resonance makes the sweep audible; not more (a resonant peak adds level: safe ears).
+      P.filter.mode = 1; if (P.filter.cutoff > 700) P.filter.cutoff = 500; if (P.filter.q < 2.5) P.filter.q = 2.5;
+      if (D().s < 0.7) D().s = 0.8; if (C().s < 0.6) C().s = 0.7;
+    },
+    steps: [
+      { say: 'Hold a note and turn up the glowing knob.', reveal: ['lfo2.cutoff', 'lfo2.rate', 'lfo2.shape'], spot: ['lfo2.cutoff'],
+        check: () => P.lfo2.cutoff >= 1.5 },
+      { say: 'Now change how fast it wobbles.', spot: ['lfo2.rate'], enter() { T.rate0 = P.lfo2.rate; },
+        check: () => Math.abs(Math.log2(P.lfo2.rate / (T.rate0 || P.lfo2.rate))) >= 0.5 },
+    ],
+    named: 'That\'s an <em>LFO</em> (low-frequency oscillator): a slow wave you don\'t hear, turning a knob for you. In CFS it\'s <em>LFO 2</em>, with <em>LFO2 &gt; cutoff</em> and <em>LFO2 rate</em>. The Wobble bass preset is exactly this.',
+    wonder: 'you pick the Sample & hold shape?' },
+  { id: 'm9', title: 'Make it huge', focus: 'ops', focusOp: -1,
+    steps: [{ say: 'Turn the glowing knob up and hold a chord (A, D and G together).', reveal: ['uni.n', 'uni.det', 'uni.width'], spot: ['uni.n'],
+      check: () => P.uni.n >= 4 }],
+    named: 'That\'s <em>Unison</em>: several copies of every note, each slightly out of tune with the others. <em>Detune</em> sets how far apart they are, <em>Width</em> spreads them from left to right. Headphones help.',
+    wonder: 'Detune goes all the way to 100?' },
+  { id: 'm10', title: 'Put it in a room', focus: 'fx',
+    setup() { P.fx.reverb.on = 1; },
+    steps: [
+      { say: 'Your sound has been in a small room all along. Turn the glowing knob up and play short notes.', reveal: ['reverb.on', 'reverb.mix', 'reverb.decay'], spot: ['reverb.mix'],
+        check: () => P.fx.reverb.on && P.fx.reverb.mix >= 40 },
+      { say: 'Two more spaces: switch on Chorus or Delay.', reveal: ['chorus.on', 'chorus.mix', 'chorus.rate', 'delay.on', 'delay.time', 'delay.fb', 'delay.mix'], spot: ['chorus.on', 'delay.on'],
+        check: () => P.fx.chorus.on || P.fx.delay.on },
+    ],
+    named: 'These are CFS\'s effects, on its <em>FX</em> page: <em>Reverb</em>, <em>Chorus</em>, <em>Delay</em> (and five more there). They work on all the notes together, after the synth, in a fixed order.',
+    wonder: 'Delay feedback is near the top?' },
+  { id: 'make', title: 'Now make your own', kind: 'make' },
+  { id: 'map', title: 'Now in the real CFS', kind: 'map' },
+];
+const MI = {}; MOMENTS.forEach((m, i) => { MI[m.id] = i; });
+
+const TRICKS = [
+  { id: 't1', name: 'Saw from a sine', after: 'm4', prompt: 'What if a tone pushes itself?', reveal: ['D.fb', 'C.fb'],
+    check: () => D().fb >= 1.2 || C().fb >= 1.5,
+    found: 'That\'s <em>Feedback</em>: an operator pushing itself. Turn the pusher\'s Level to 0 and watch the wave: D\'s sine leans over into a saw. CFS\'s FM bass and Reso pluck use it.' },
+  { id: 't2', name: 'Church bell', after: 'm4', afterStep: 1, prompt: 'Which ratio sounds like a church bell? It\'s between 3 and 4.', reveal: ['C.free', 'C.ratio'],
+    check: () => Math.abs(C().ratio - 3.5) <= 0.05 && C().level >= 1,
+    found: '3.5: John Chowning\'s bell ratio, the one CFS\'s Bell preset uses. Try it with a pluck envelope and a big room.' },
+  { id: 't3', name: 'Not just sines', after: 'm5', prompt: 'Do the tones have to be smooth waves?', reveal: ['C.wave', 'D.wave'],
+    check: () => C().wave !== 0 || D().wave !== 0,
+    found: 'Every operator has a <em>Wave</em>, nine shapes in all. A Saw on the carrier with the pusher silent is the classic analog-synth tone.' },
+  { id: 't4', name: 'Squelch', after: 'm7', prompt: 'What does Resonance do near the top?', reveal: ['filter.q'],
+    check: () => P.filter.q >= 8 && P.filter.mode > 0,
+    found: '<em>Resonance</em> makes the filter ring at the Cutoff. With Env amount or the LFO moving it, it squelches.' },
+  { id: 't5', name: 'Make it sing', after: 'm8', prompt: 'Can a note sing like a voice?', reveal: ['lfo1.vib', 'lfo1.rate'],
+    check: () => P.lfo1.vib >= 0.15,
+    found: '<em>Vibrato</em> is LFO 1 wobbling the pitch. Keep it small (0.1 to 0.3 semitones) and it sounds like a singer.' },
+  { id: 't6', name: 'Four operators', after: 'm9', prompt: 'There are four operators. What do A and B do?',
+    reveal: ['alg.pick', 'A.ratio', 'A.level', 'A.a', 'A.d', 'A.s', 'A.r', 'B.ratio', 'B.level', 'B.a', 'B.d', 'B.s', 'B.r'],
+    check: () => P.alg !== 1 && (P.ops[0].level > 0 || P.ops[1].level > 0),
+    found: 'The <em>Algorithm</em> wires the four operators: who pushes whom, and which ones you hear. Two stacks (5) is how the E-piano gets a metal tine and a warm body at once.' },
+];
+
+const CHALLENGES = [
+  { id: 'bell', name: 'Make a bell', done: 'That\'s a bell. Play a few notes and let them ring.',
+    items: [
+      { say: 'Metallic: the pusher\'s Ratio between two whole numbers', ok: () => Math.abs(C().ratio - Math.round(C().ratio)) >= 0.15 && C().level >= 1, hint: 'Switch on Free next to Ratio and pick a value between whole numbers, like 3.5. Give the pusher some Level too.' },
+      { say: 'A hard strike: Operator D\'s Attack under 10 ms', ok: () => D().a <= 10, hint: 'Turn D\'s Attack all the way down.' },
+      { say: 'It rings out: D\'s Sustain at 0 and its Decay over 1.5 s', ok: () => D().s <= 0.05 && D().d >= 1500, hint: 'Bells don\'t hold, they ring: Sustain to 0, then a long Decay.' },
+      { say: 'It mellows: the pusher\'s Decay over 1 s, Sustain low', ok: () => C().d >= 1000 && C().s <= 0.3, hint: 'Give the pusher a slow Decay with low Sustain, so the clang fades into a pure tone.' },
+    ] },
+  { id: 'bass', name: 'Make a bass', done: 'That\'s a bass. Try a little tune down low.',
+    items: [
+      { say: 'Play it low (C3 or below)', ok: () => T.lowNote, hint: 'Press Z (or the down arrow by the keys) to go down an octave, then play.' },
+      { say: 'Punchy: Operator D\'s Attack under 15 ms', ok: () => D().a <= 15, hint: 'A bass speaks at once: D\'s Attack all the way down.' },
+      { say: 'Not too bright: Cutoff under 1.2 kHz, or the pusher\'s Ratio at 1 or 2', ok: () => (P.filter.mode === 1 && P.filter.cutoff <= 1200) || ([1, 2].includes(C().ratio) || C().level < 0.3), hint: 'Darken it with the Filter, or set the pusher\'s Ratio to 1 or 2.' },
+      { say: 'Tight and dry: Unison 1 or 2, Reverb mix under 15 %', ok: () => P.uni.n <= 2 && (!P.fx.reverb.on || P.fx.reverb.mix <= 15), hint: 'Basses sit up front: few unison copies, very little room.' },
+    ] },
+  { id: 'pad', name: 'Make a pad', done: 'That\'s a pad. Hold a chord and let it breathe.',
+    items: [
+      { say: 'A slow swell: Operator D\'s Attack over 300 ms', ok: () => D().a >= 300, hint: 'Slide the Pluck / Pad slider toward Pad, or raise D\'s Attack.' },
+      { say: 'It holds: D\'s Sustain at 0.5 or more', ok: () => D().s >= 0.5, hint: 'A pad keeps sounding while you hold: raise D\'s Sustain.' },
+      { say: 'A long tail: D\'s Release over 1 s', ok: () => D().r >= 1000, hint: 'Raise D\'s Release so chords fade slowly when you let go.' },
+      { say: 'Wide: Unison 3 or more, or Chorus on', ok: () => P.uni.n >= 3 || P.fx.chorus.on, hint: 'Turn up Unison, or switch on Chorus.' },
+      { say: 'Spacious: Reverb mix at 25 % or more', ok: () => P.fx.reverb.on && P.fx.reverb.mix >= 25, hint: 'Put it in a bigger room: Reverb mix up.' },
+    ] },
+];
+
+/* ---- what's revealed and what's named ---- */
+function isDone(id) { return id in MI ? !!S.done[id] || MI[id] < S.maxSeen : !!S.tricks[id]; }
+// A control a loaded preset points at (numbered badge) shows its CFS name at once: the preset's notes use it.
+function isNamed(c) { return (c.nb ? isDone(c.nb) : true) || S.hl.includes(c.id); }
+function revealedSet() {
+  const set = new Set(S.extra);
+  MOMENTS.forEach((m, i) => {
+    if (!m.steps || i > S.maxSeen) return;
+    const upto = (i < S.maxSeen || S.done[m.id]) ? m.steps.length - 1 : (S.step[m.id] || 0);
+    m.steps.forEach((st, k) => { if (k <= upto && st.reveal) st.reveal.forEach(r => set.add(r)); });
+  });
+  return set;
+}
+function trickUnlocked(t) {
+  const i = MI[t.after];
+  if (S.maxSeen > i || S.done[t.after]) return true;
+  return S.cur === i && t.afterStep != null && (S.step[t.after] || 0) >= t.afterStep;
+}
+
+/* =====================================================================================================
+   7. UI
+   ===================================================================================================== */
+const $ = id => document.getElementById(id);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (v == null || v === false) continue;
+    if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'html') el.innerHTML = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+}
+const SVGNS = 'http://www.w3.org/2000/svg';
+function arcPath(cx, cy, r, a0, a1) {
+  const pt = a => [cx + r * Math.cos(a * Math.PI / 180), cy + r * Math.sin(a * Math.PI / 180)];
+  const [x0, y0] = pt(a0), [x1, y1] = pt(a1);
+  return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+let toastT = 0;
+function toast(html) {
+  const t = $('toast'); t.innerHTML = html; t.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 5200);
+}
+
+/* ---- setting a value (every control goes through here) ---- */
+function setValue(id, v, opts = {}) {
+  const c = CTRL[id];
+  if (c.ui === 'free') { S.free = !!v; if (!S.free && c) { const r = CTRL['C.ratio']; const cur = getPath(r.path); setPath(r.path, snapRatio(cur)); } }
+  else if (c.kind === 'morph') {
+    S.morph = v; T.morphMin = Math.min(T.morphMin, v); T.morphMax = Math.max(T.morphMax, v);
+    // Pluck (0) to Pad (1), each time interpolated in log time: A 1 ms > 900 ms, D 350 ms > 2 s, S 0 > 0.8, R 250 ms > 1.8 s.
+    const lg = (a, b) => Math.exp(Math.log(a) + (Math.log(b) - Math.log(a)) * v);
+    Object.assign(D(), { a: lg(1, 900), d: lg(350, 2000), s: 0.8 * v, r: lg(250, 1800) });
+  } else {
+    if (c.ratio && !S.free && !opts.raw) v = snapRatio(v);
+    if (c.min != null) v = Math.min(Math.max(v, c.min), c.max);
+    setPath(c.path, v);
+    if (id === 'C.ratio') { if (isWhole(v)) T.whole.add(v); if (S.free) T.freeMoved = true; }
+  }
+  onChange(id);
+}
+function onChange(id) {
+  sendPatch();
+  updateWidgets();
+  renderDiagram();
+  evaluate();
+  save();
+}
+
+/* ---- widgets ---- */
+const W = new Map(); // id -> { el, update() }
+function knobWidget(c) {
+  const svg = document.createElementNS(SVGNS, 'svg'); svg.setAttribute('viewBox', '0 0 60 60');
+  svg.innerHTML = `<circle class="face" cx="30" cy="30" r="25"/><path class="track" d="${arcPath(30, 30, 21, 135, 405)}"/><path class="val"/><line class="ptr" x1="30" y1="30" x2="30" y2="30"/>`;
+  const capEl = h('div', { class: 'cap' }), vt = h('div', { class: 'vt' });
+  const el = h('div', { class: 'knob', tabindex: '0', role: 'slider', 'aria-valuemin': '0', 'aria-valuemax': '100' }, svg, capEl, vt);
+  const valP = svg.querySelector('.val'), ptr = svg.querySelector('.ptr');
+  let drag = null;
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); el.focus(); el.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, n: toNorm(c, valueOf(c)) };
+  });
+  el.addEventListener('pointermove', e => {
+    if (!drag) return;
+    // Up or right = more. 180 px of travel = the whole range; Shift = 10x finer (as in the CFS editor).
+    const d = ((drag.y - e.clientY) + (e.clientX - drag.x)) / 180 * (e.shiftKey ? 0.1 : 1);
+    setValue(c.id, fromNorm(c, drag.n + d));
+  });
+  const end = () => { drag = null; };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+  el.addEventListener('dblclick', () => setValue(c.id, c.def, { raw: true }));
+  const nudge = k => {
+    // A snapped Ratio steps to the next snap point (a small nudge would snap straight back to the same one).
+    const v = c.ratio && !S.free ? nextSnap(valueOf(c), k) : fromNorm(c, toNorm(c, valueOf(c)) + k);
+    setValue(c.id, v, { raw: true });
+  };
+  el.addEventListener('wheel', e => { e.preventDefault(); nudge(-Math.sign(e.deltaY) * (c.skew === 'step' ? 1 / (c.max - c.min) : (e.shiftKey ? 0.005 : 0.025))); }, { passive: false });
+  el.addEventListener('keydown', e => {
+    const step = c.skew === 'step' ? 1 / (c.max - c.min) : (e.shiftKey ? 0.005 : 0.025);
+    const k = { ArrowUp: step, ArrowRight: step, ArrowDown: -step, ArrowLeft: -step, PageUp: 0.1, PageDown: -0.1 }[e.key];
+    if (k == null) return;
+    e.preventDefault(); e.stopPropagation();
+    nudge(k);
+  });
+  return { el, update() {
+    const v = valueOf(c), n = Math.min(Math.max(toNorm(c, v), 0), 1);
+    const bip = c.min < 0 && c.max > 0, z = bip ? toNorm(c, 0) : 0;
+    const a0 = 135 + 270 * Math.min(z, n), a1 = 135 + 270 * Math.max(z, n);
+    valP.setAttribute('d', a1 - a0 > 0.5 ? arcPath(30, 30, 21, a0, a1) : '');
+    const a = (135 + 270 * n) * Math.PI / 180;
+    ptr.setAttribute('x1', (30 + Math.cos(a) * 6).toFixed(2)); ptr.setAttribute('y1', (30 + Math.sin(a) * 6).toFixed(2));
+    ptr.setAttribute('x2', (30 + Math.cos(a) * 17).toFixed(2)); ptr.setAttribute('y2', (30 + Math.sin(a) * 17).toFixed(2));
+    vt.textContent = fmt(c, v);
+    el.setAttribute('aria-valuenow', Math.round(n * 100)); el.setAttribute('aria-valuetext', fmt(c, v));
+  }, label(named) {
+    capEl.textContent = named ? caption(c) : c.plain; capEl.classList.toggle('plain', !named);
+    el.setAttribute('aria-label', named ? c.name : c.plain);
+    el.title = (named ? c.name + ': ' : '') + 'drag up/down or scroll (Shift: fine), double-click: default' + (c.ratio ? ', clicks to whole numbers unless Free is on' : '');
+  } };
+}
+function selectWidget(c) {
+  const capEl = h('div', { class: 'cap' });
+  const sel = h('select', { id: 'sel-' + c.id.replace('.', '-') }, c.options.map((o, i) => h('option', { value: i }, o)));
+  // Blur after a pick, so the next letter you press plays a note instead of searching the menu.
+  sel.addEventListener('change', () => { setValue(c.id, +sel.value); sel.blur(); });
+  const el = h('div', { class: 'wid' }, capEl, sel);
+  return { el, update() { sel.value = String(valueOf(c)); }, label(named) { capEl.textContent = named ? caption(c) : c.plain; capEl.classList.toggle('plain', !named); sel.setAttribute('aria-label', named ? c.name : c.plain); } };
+}
+function switchWidget(c) {
+  const capEl = h('div', { class: 'cap' });
+  const b = h('button', { class: 'sw', 'aria-pressed': 'false' });
+  b.addEventListener('click', () => setValue(c.id, valueOf(c) ? 0 : 1));
+  const el = h('div', { class: 'wid' }, capEl, b);
+  return { el, update() { const on = !!valueOf(c); b.classList.toggle('on', on); b.textContent = on ? 'on' : 'off'; b.setAttribute('aria-pressed', on); },
+    label(named) { capEl.textContent = named ? caption(c) : c.plain; capEl.classList.toggle('plain', !named); b.setAttribute('aria-label', named ? c.name : c.plain); } };
+}
+function soloWidget(c) {
+  const b = h('button', { class: 'btn', 'aria-pressed': 'false' }, c.name);
+  b.addEventListener('click', () => { UI.solo = !UI.solo; onChange(c.id); });
+  const el = h('div', { class: 'wid' }, h('div', { class: 'cap plain' }, 'only C'), b);
+  return { el, update() { b.classList.toggle('on', UI.solo); b.setAttribute('aria-pressed', UI.solo); b.textContent = UI.solo ? 'Hearing the pusher' : 'Hear the pusher'; }, label() {} };
+}
+function morphWidget(c) {
+  const r = h('input', { type: 'range', min: '0', max: '1', step: '0.01', id: 'morph', 'aria-label': 'Pluck to Pad' });
+  r.addEventListener('input', () => setValue(c.id, +r.value));
+  const el = h('div', { class: 'wid morph' }, h('div', { class: 'ends' }, h('span', null, 'Pluck'), h('span', null, 'Pad')), r);
+  return { el, update() { r.value = S.morph; }, label() {} };
+}
+function algsWidget(c) {
+  const grid = h('div', { class: 'algs' });
+  const btns = ALGS.map((a, i) => {
+    const b = h('button', { 'aria-label': 'Algorithm ' + a.name, title: a.name });
+    b.innerHTML = `<svg viewBox="0 0 60 44">${opsDiagram(4, 3, 52, 38, i + 1, null, null, { labels: false })}</svg>`;
+    b.addEventListener('click', () => setValue(c.id, i + 1));
+    grid.append(b); return b;
+  });
+  const capEl = h('div', { class: 'cap' });
+  const el = h('div', { class: 'wid' }, capEl, grid);
+  return { el, update() { btns.forEach((b, i) => b.classList.toggle('sel', P.alg === i + 1)); capEl.textContent = ALGS[P.alg - 1].name; }, label() {} };
+}
+function makeWidget(c) {
+  switch (c.kind) {
+    case 'select': return selectWidget(c);
+    case 'switch': return switchWidget(c);
+    case 'button': return soloWidget(c);
+    case 'morph': return morphWidget(c);
+    case 'algs': return algsWidget(c);
+    default: return knobWidget(c);
+  }
+}
+
+/* ---- envelope sketch (the editor draws one in each operator panel, on a square-root time scale) ---- */
+function drawEnv(cv, e, col) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 160, hgt = cv.clientHeight || 38;
+  cv.width = w * dpr; cv.height = hgt * dpr;
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, hgt);
+  const span = ms => Math.sqrt(Math.max(ms, 1));
+  const total = span(e.a) + span(e.d) + span(400) + span(e.r), sx = (w * 0.94) / total, x0 = w * 0.03, base = hgt * 0.9, top = hgt * 0.12;
+  const sus = base - (base - top) * e.s;
+  const x1 = x0 + span(e.a) * sx, x2 = x1 + span(e.d) * sx, x3 = x2 + span(400) * sx, x4 = x3 + span(e.r) * sx;
+  g.strokeStyle = col; g.lineWidth = 2; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(x0, base); g.lineTo(x1, top); g.lineTo(x2, sus); g.lineTo(x3, sus); g.lineTo(x4, base); g.stroke();
+}
+
+/* ---- the rack ---- */
+let lastNamedSig = '';
+function renderRack() {
+  const rack = $('rack'), rev = revealedSet(), spots = currentSpots();
+  rack.replaceChildren(); W.clear();
+  const hl = new Map(S.hl.map((id, i) => [id, i + 1]));
+  let any = false;
+  const namedNow = [];
+  for (const pnl of PANELS) {
+    const ids = (pnl.order || Object.keys(CTRL).filter(k => CTRL[k].panel === pnl.id)).filter(id => rev.has(id));
+    if (!ids.length) continue;
+    any = true;
+    const named = isDone(pnl.nb) || ids.some(id => S.hl.includes(id));
+    const carrier = pnl.op != null && ALGS[P.alg - 1].c.includes(pnl.op);
+    const title = h('div', { class: 'pt' + (pnl.op != null && named ? (carrier ? ' carrier' : ' mod') : '') }, named ? pnl.cfs : pnl.plain);
+    const box = h('div', { class: 'box panel', 'data-panel': pnl.id },
+      h('div', { class: 'ph' }, title, named ? h('span', { class: 'pg' }, 'CFS: ' + pnl.page) : null));
+    if (pnl.op != null && isDone('m3')) box.append(h('div', { class: 'role', 'data-role': pnl.op }));
+    const envIds = ['a', 'd', 's', 'r'].map(x => OPN[pnl.op] + '.' + x);
+    if ((pnl.op != null && envIds.some(id => rev.has(id))) || (pnl.id === 'filter' && rev.has('filter.d'))) {
+      box.append(h('canvas', { class: 'env', 'data-env': pnl.id }));
+    }
+    const row = h('div', { class: 'ctrls' });
+    for (const id of ids) {
+      const c = CTRL[id], w = makeWidget(c), isN = isNamed(c);
+      w.label(isN);
+      if (isN) namedNow.push(id);
+      if (spots.includes(id)) w.el.classList.add('spot');
+      if (hl.has(id)) w.el.append(h('span', { class: 'badge' }, String(hl.get(id))));
+      if (!lastNamedSig.includes('|' + id + '|') && isN && lastNamedSig) w.el.classList.add('fresh');
+      row.append(w.el); W.set(id, w);
+    }
+    box.append(row);
+    rack.append(box);
+  }
+  lastNamedSig = '|' + namedNow.join('|') + '|';
+  if (!any) rack.append(h('div', { class: 'empty' }, 'Controls appear here as you go. Each one gets its CFS name once you\'ve heard what it does.'));
+  updateWidgets();
+}
+function updateWidgets() {
+  for (const w of W.values()) w.update();
+  document.querySelectorAll('canvas.env').forEach(cv => {
+    const id = cv.dataset.env;
+    if (id === 'filter') drawEnv(cv, P.filter, '#ffa840');
+    else { const k = PANEL_OF[id].op; drawEnv(cv, P.ops[k], ALGS[P.alg - 1].c.includes(k) ? '#ffa840' : '#6eaaff'); }
+  });
+  document.querySelectorAll('[data-role]').forEach(el => { el.textContent = operatorRole(+el.dataset.role); });
+}
+function operatorRole(k) { // the editor's operatorRole(): "carrier", "modulates D", "silent (level 0)"
+  if (P.ops[k].level <= 0) return 'silent (level 0)';
+  const A = ALGS[P.alg - 1];
+  if (A.c.includes(k)) return 'carrier';
+  return 'modulates ' + A.e.filter(([s]) => s === k).map(([, d]) => OPN[d]).join(' ');
+}
+
+/* ---- the operators drawing (editor_ui.cpp drawAlgorithm, in SVG) ---- */
+function opsDiagram(x, y, w, hgt, alg, levels, fbs, opts = {}) {
+  const A = ALGS[alg - 1], n = 4, depth = [0, 0, 0, 0];
+  for (let pass = 0; pass < n; pass++) for (const [s, t] of A.e) if (s < t) depth[s] = Math.max(depth[s], Math.min(depth[t] + 1, n - 1));
+  const rows = Math.max(...depth) + 1, outBar = hgt * 0.14, rowH = (hgt - outBar) / rows;
+  const box = Math.min(rowH * 0.68, w / 5.2, opts.maxBox || 34);
+  const pos = [];
+  for (let r = 0; r < rows; r++) {
+    const ks = [0, 1, 2, 3].filter(k => depth[k] === r);
+    ks.forEach((k, i) => { pos[k] = [x + w * (i + 0.5) / ks.length, y + hgt - outBar - rowH * (r + 0.5)]; });
+  }
+  const barY = y + hgt - outBar * 0.4, th = Math.max(1.2, box * 0.08);
+  let s = '';
+  for (const c of A.c) s += `<line x1="${pos[c][0]}" y1="${pos[c][1] + box / 2}" x2="${pos[c][0]}" y2="${barY}" stroke="#ffa840" stroke-opacity="0.55" stroke-width="${th}"/>`;
+  s += `<line x1="${x + w * 0.08}" y1="${barY}" x2="${x + w * 0.92}" y2="${barY}" stroke="#ffa840" stroke-opacity="0.55" stroke-width="${th * 1.5}" stroke-linecap="round"/>`;
+  for (const [a, b] of A.e) {
+    const x0 = pos[a][0], y0 = pos[a][1] + box / 2, x1 = pos[b][0], y1 = pos[b][1] - box / 2 - th * 1.5;
+    s += `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="#6eaaff" stroke-width="${th}"/>`;
+    const ang = Math.atan2(y1 - y0, x1 - x0), ah = box * 0.22;
+    const p1 = [x1 + Math.cos(ang) * th, y1 + Math.sin(ang) * th];
+    const p2 = [x1 - Math.cos(ang - 0.5) * ah, y1 - Math.sin(ang - 0.5) * ah], p3 = [x1 - Math.cos(ang + 0.5) * ah, y1 - Math.sin(ang + 0.5) * ah];
+    s += `<polygon points="${p1.join(',')} ${p2.join(',')} ${p3.join(',')}" fill="#6eaaff"/>`;
+  }
+  for (let k = 0; k < 4; k++) {
+    const carrier = A.c.includes(k), col = carrier ? '#ffa840' : '#6eaaff';
+    const silent = levels && levels[k] <= 0 && !(opts.solo === k);
+    const op = silent ? 0.3 : 1, [cx, cy] = pos[k];
+    if (fbs && fbs[k] > 0.001) s += `<circle cx="${cx + box / 2}" cy="${cy - box / 2}" r="${box * 0.3}" fill="none" stroke="${col}" stroke-opacity="${op}" stroke-width="${th * (1 + Math.min(fbs[k], 4) * 0.4)}"/>`;
+    if (opts.focusOp === k) s += `<rect x="${cx - box / 2 - 5}" y="${cy - box / 2 - 5}" width="${box + 10}" height="${box + 10}" rx="${box * 0.25}" fill="none" stroke="#ffa840" stroke-width="3" class="glow" opacity="0.5"/>`;
+    s += `<rect x="${cx - box / 2}" y="${cy - box / 2}" width="${box}" height="${box}" rx="${box * 0.16}" fill="#1e2026" stroke="${col}" stroke-opacity="${op}" stroke-width="${th * 1.3}"/>`;
+    if (opts.labels !== false) s += `<text x="${cx}" y="${cy + box * 0.18}" text-anchor="middle" fill="${col}" fill-opacity="${op}" style="font:700 ${Math.round(box * 0.5)}px var(--f-mono)">${OPN[k]}</text>`;
+  }
+  return s;
+}
+
+/* ---- the signal-flow diagram ---- */
+const LAYOUTS = {
+  // [x, y, w, h] per node; wires are polylines between node edges. The operators node is the tall one:
+  // algorithm 1 is a four-row stack, and each box must stay big enough to read its letter.
+  wide: { W: 960, H: 246, nodes: { ops: [12, 34, 262, 206], lfo2: [324, 14, 140, 40], filter: [324, 104, 140, 66], amp: [508, 104, 112, 66], fx: [664, 86, 196, 102], out: [884, 104, 70, 66] },
+    wires: [['ops', [[274, 137], [324, 137]]], ['filter', [[464, 137], [508, 137]]], ['amp', [[620, 137], [664, 137]]], ['fx', [[860, 137], [884, 137]]]],
+    lfo: [[394, 54], [394, 104]] },
+  narrow: { W: 360, H: 362, nodes: { ops: [6, 40, 206, 200], lfo2: [230, 6, 124, 36], filter: [230, 60, 124, 60], amp: [230, 150, 124, 56], fx: [6, 262, 236, 96], out: [262, 276, 92, 66] },
+    wires: [['ops', [[212, 90], [230, 90]]], ['filter', [[292, 120], [292, 150]]], ['amp', [[292, 206], [292, 248], [124, 248], [124, 262]]], ['fx', [[242, 309], [262, 309]]]],
+    lfo: [[292, 42], [292, 60]] },
+};
+let diagSig = '';
+function renderDiagram(force) {
+  const host = $('flow'), wide = host.clientWidth >= 620, L = wide ? LAYOUTS.wide : LAYOUTS.narrow;
+  const m = MOMENTS[S.cur];
+  const seen = id => S.maxSeen >= MI[id];
+  const sig = JSON.stringify([wide, P.alg, P.ops.map(o => [o.level > 0, o.fb > 0.001]), P.filter.mode, P.filter.cutoff | 0, P.lfo2.cutoff > 0, P.lfo2.rate, P.uni.n,
+    P.fx.chorus.on, P.fx.delay.on, P.fx.reverb.on, S.cur, S.maxSeen, S.done, S.tricks, UI.solo]);
+  if (!force && sig === diagSig) return;
+  diagSig = sig;
+  const N = L.nodes, focus = m.focus;
+  const node = (id, cls, inner, goto) => {
+    const [x, y, w, hh] = N[id];
+    return `<g class="node ${cls}${focus === id ? ' focus' : ''}" data-goto="${goto == null ? '' : goto}" role="button" tabindex="0" aria-label="${id}">
+      ${focus === id ? `<rect class="glow" x="${x - 4}" y="${y - 4}" width="${w + 8}" height="${hh + 8}" rx="14"/>` : ''}
+      <rect class="bg" x="${x}" y="${y}" width="${w}" height="${hh}" rx="11"/>${inner(x, y, w, hh)}</g>`;
+  };
+  const label = (x, y, txt, sub) => `<text class="lbl" x="${x + 12}" y="${y + 22}">${txt}</text>${sub ? `<text class="sub" x="${x + 12}" y="${y + 40}">${sub}</text>` : ''}`;
+  let s = '';
+  // wires first, so nodes sit on top of them
+  for (const [, pts] of L.wires) {
+    const d = 'M' + pts.map(p => p.join(' ')).join(' L');
+    s += `<path class="wire" d="${d}"/><path class="stream" d="${d}"/>`;
+  }
+  const lfoOn = P.lfo2.cutoff > 0, lfoSeen = seen('m8') || lfoOn;
+  if (lfoSeen) s += `<path class="modwire${lfoOn ? ' live' : ''}" d="M${L.lfo[0].join(' ')} L${L.lfo[1].join(' ')}"/>`;
+  // unison: ghost copies behind the operators
+  const [ox, oy, ow, ohh] = N.ops;
+  for (let u = Math.min(P.uni.n - 1, 4); u >= 1; u--) s += `<rect x="${ox + u * 5}" y="${oy - u * 5}" width="${ow}" height="${ohh}" rx="11" fill="none" stroke="#6b7180" stroke-opacity="${0.6 - u * 0.1}" stroke-width="1.2"/>`;
+  const opsNamed = isDone('m3');
+  s += node('ops', 'lit', (x, y, w, hh) => {
+    const sub = isDone('t6') ? 'algorithm ' + P.alg : (P.uni.n > 1 && isDone('m9') ? 'unison ×' + P.uni.n : '');
+    return label(x, y, opsNamed ? 'Operators' : 'tones', sub) +
+      opsDiagram(x + 8, y + (sub ? 44 : 30), w - 16, hh - (sub ? 50 : 36), P.alg, P.ops.map(o => o.level), P.ops.map(o => o.fb),
+        { focusOp: focus === 'ops' ? m.focusOp : null, solo: UI.solo ? 2 : null, maxBox: wide ? 30 : 28 });
+  }, MI.m3);
+  const fNamed = isDone('m7');
+  s += node('filter', (P.filter.mode ? 'lit' : '') + (seen('m7') || P.filter.mode ? '' : ' dark'), (x, y) =>
+    label(x, y, fNamed ? 'Filter' : '?', fNamed ? (P.filter.mode ? FMODES[P.filter.mode] + ' ' + fmt(CTRL['filter.cutoff'], P.filter.cutoff) : 'off') : (P.filter.mode ? 'on' : '')), MI.m7);
+  s += node('amp', 'lit' + (seen('m5') ? '' : ' dark'), (x, y) => label(x, y, seen('m5') ? 'Amp' : '?', seen('m5') ? 'level, pan' : ''), MI.m5);
+  const fxNamed = isDone('m10');
+  s += node('fx', (seen('m10') ? '' : 'dark'), (x, y, w) => {
+    const chips = [['Chorus', P.fx.chorus.on], ['Delay', P.fx.delay.on], ['Reverb', P.fx.reverb.on]];
+    const cw = (w - 24 - 12) / 3;
+    return label(x, y, fxNamed ? 'Effects' : '?', '') + chips.map(([n, on], i) => {
+      const cx = x + 12 + i * (cw + 6), cy = y + 44;
+      return `<rect class="chipr${on ? ' on' : ''}" x="${cx}" y="${cy}" width="${cw}" height="30" rx="7"/><text class="chipt${on ? ' on' : ''}" x="${cx + cw / 2}" y="${cy + 19}" text-anchor="middle">${fxNamed ? n : (on ? '?' : '')}</text>`;
+    }).join('');
+  }, MI.m10);
+  s += node('out', 'lit', (x, y, w, hh) => {
+    const cx = x + w / 2, cy = y + hh / 2 + 8;
+    return `<text class="lbl" x="${x + 12}" y="${y + 22}">Out</text>
+      <path d="M${cx - 12} ${cy - 5} h7 l8 -8 v26 l-8 -8 h-7 z" fill="#a3a9b6"/>
+      <path class="outring" d="M${cx + 8} ${cy - 8} q8 8 0 16 M${cx + 13} ${cy - 13} q13 13 0 26"/>`;
+  }, null);
+  if (lfoSeen) {
+    const lNamed = isDone('m8');
+    s += node('lfo2', 'lit', (x, y, w, hh) => `<circle class="lfoglow${lfoOn ? ' on' : ''}" cx="${x + w - 18}" cy="${y + hh / 2}" r="7" style="animation-duration:${(1 / Math.max(0.05, P.lfo2.rate)).toFixed(3)}s"/>
+      <text class="lbl" x="${x + 12}" y="${y + 25}" style="font-size:14px">${lNamed ? 'LFO 2' : 'wobbler'}</text>`, MI.m8);
+  }
+  host.innerHTML = `<svg viewBox="0 0 ${L.W} ${L.H}" id="flowSvg" aria-hidden="false">${s}</svg>`;
+}
+
+/* ---- the card ---- */
+function currentSpots() {
+  const m = MOMENTS[S.cur];
+  const extra = TRICKS.filter(t => S.opened[t.id] && !S.tricks[t.id] && S.lastOpened === t.id).flatMap(t => t.reveal.slice(0, 2));
+  if (!m.steps || S.done[m.id]) return extra;
+  const st = m.steps[S.step[m.id] || 0];
+  return (st.spot || []).concat(extra);
+}
+function renderRail() {
+  const rail = $('rail'); rail.replaceChildren();
+  MOMENTS.forEach((m, i) => {
+    if (m.id === 'make') rail.append(h('span', { class: 'gap' }));
+    const label = m.kind === 'make' ? 'Make' : m.kind === 'map' ? 'CFS map' : String(i + 1);
+    const cls = [S.done[m.id] ? 'done' : '', i <= S.maxSeen ? 'seen' : '', i === S.cur ? 'cur' : ''].join(' ');
+    rail.append(h('button', { class: cls, title: m.title, 'aria-label': (i + 1) + ': ' + m.title + (S.done[m.id] ? ' (done)' : ''), 'aria-current': i === S.cur ? 'step' : null, onclick: () => goto(i) }, label));
+  });
+  // Keep the current dot visible in the (horizontally scrolling) rail without scrolling the page itself.
+  const cur = rail.children[S.cur + (S.cur >= MI.make ? 1 : 0)];
+  if (cur) {
+    const l = cur.offsetLeft - rail.offsetLeft, r = l + cur.offsetWidth;
+    if (l < rail.scrollLeft) rail.scrollLeft = l - 8; else if (r > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = r - rail.clientWidth + 8;
+  }
+}
+function renderCard(win) {
+  const card = $('card'), m = MOMENTS[S.cur];
+  card.replaceChildren();
+  card.classList.remove('win'); if (win) { void card.offsetWidth; card.classList.add('win'); }
+  const n10 = MI.make;
+  const kicker = m.steps ? `Moment ${S.cur + 1} of ${n10}` : (m.kind === 'make' ? 'Free play' : 'The plugin');
+  card.append(h('div', { class: 'kicker' }, kicker), h('h1', null, m.title));
+  const nav = h('div', { class: 'nav' });
+  if (S.cur > 0) nav.append(h('button', { class: 'btn ghost', onclick: () => goto(S.cur - 1) }, '‹ Back'));
+  if (m.steps) {
+    const k = S.step[m.id] || 0, done = !!S.done[m.id], st = m.steps[Math.min(k, m.steps.length - 1)];
+    if (!done) {
+      card.append(h('p', { class: 'say', html: st.say }));
+      if (st.note) card.append(h('p', { class: 'note' }, st.note));
+    } else {
+      card.append(h('p', { class: 'named', html: m.named }));
+      if (m.wonder) card.append(h('p', { class: 'wonder' }, m.wonder));
+    }
+    if (m.steps.length > 1) nav.append(h('span', { class: 'stepdots' }, m.steps.map((_, i) => h('i', { class: (done || i <= k) ? 'on' : '' }))));
+    nav.append(h('span', { class: 'spacer' }));
+    nav.append(done ? h('button', { class: 'btn primary pulse-btn', onclick: () => goto(S.cur + 1) }, 'Next ›')
+                    : h('button', { class: 'btn ghost', onclick: () => goto(S.cur + 1) }, 'Skip ›'));
+  } else if (m.kind === 'make') {
+    renderMake(card);
+    nav.append(h('span', { class: 'spacer' }), h('button', { class: 'btn', onclick: () => goto(S.cur + 1) }, 'See it in CFS ›'));
+  } else {
+    card.append(h('p', { class: 'say' }, 'Everything you touched lives on one of the plugin\'s three pages: Synth, FX and Mod. Amber marks what you\'ve used.'));
+    nav.append(h('span', { class: 'spacer' }), h('button', { class: 'btn', onclick: () => goto(MI.make) }, 'Back to free play'));
+  }
+  card.append(nav);
+  renderSecrets(card);
+  updateStepbar();
+}
+let cardVisible = true;
+function updateStepbar() {
+  const m = MOMENTS[S.cur], bar = $('stepbar');
+  const active = m.steps && !S.done[m.id];
+  if (active) { const tmp = document.createElement('div'); tmp.innerHTML = m.steps[S.step[m.id] || 0].say; $('stepbarText').textContent = tmp.textContent; }
+  bar.hidden = !active || cardVisible;
+}
+if ('IntersectionObserver' in window) {
+  new IntersectionObserver(es => { cardVisible = es[0].isIntersecting; updateStepbar(); }, { threshold: 0.35 }).observe($('card'));
+}
+function renderMake(card) {
+  const active = CHALLENGES.find(c => c.id === S.chActive) || CHALLENGES[0];
+  card.append(h('p', { class: 'say' }, 'Pick a target and shape the sound with anything you\'ve unlocked. The list ticks itself off as you get close.'));
+  card.append(h('div', { class: 'challenges' }, CHALLENGES.map(c => h('button', {
+    class: 'btn' + (c.id === active.id ? ' on' : ''), onclick: () => { S.chActive = c.id; save(); renderCard(); } }, (S.ch[c.id] ? '✓ ' : '') + c.name))));
+  const oks = active.items.map(it => !!it.ok());
+  const got = oks.filter(Boolean).length;
+  card.append(h('div', { class: 'meter', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': active.items.length, 'aria-valuenow': got }, h('i', { style: `width:${100 * got / active.items.length}%` })));
+  card.append(h('ul', { class: 'checklist' }, active.items.map((it, i) => h('li', { class: oks[i] ? 'ok' : '' }, it.say))));
+  const firstMissing = active.items.find((it, i) => !oks[i]);
+  if (firstMissing) card.append(h('p', { class: 'hint' }, 'Hint: ' + firstMissing.hint));
+  else card.append(h('p', { class: 'named', html: '<em>' + active.done + '</em>' }));
+  card.append(h('div', { class: 'nav' },
+    h('button', { class: 'btn ghost', onclick: () => { P = learnPatch(); S.morph = 0.5; S.preset = null; S.hl = []; UI.solo = false; afterPatchSwap(); } }, 'Start from a plain tone')));
+}
+function renderSecrets(card) {
+  const list = TRICKS.filter(trickUnlocked);
+  if (!list.length) return;
+  const found = TRICKS.filter(t => S.tricks[t.id]).length;
+  const box = h('div', { class: 'secrets' }, h('div', { class: 'head' }, `Secrets: ${found} of ${TRICKS.length} found`));
+  const chips = h('div', { class: 'chips' });
+  for (const t of list) {
+    const st = S.tricks[t.id] ? 'found' : (S.opened[t.id] ? 'open' : '');
+    chips.append(h('button', { class: 'chip ' + st, onclick: () => openTrick(t) }, S.tricks[t.id] ? '✓ ' + t.name : t.prompt));
+  }
+  box.append(chips);
+  const lastFound = TRICKS.find(t => t.id === S.lastFound && S.tricks[t.id]);
+  if (lastFound) box.append(h('p', { class: 'found-text', html: lastFound.found }));
+  card.append(box);
+}
+function openTrick(t) {
+  S.opened[t.id] = true; S.lastOpened = t.id;
+  if (S.tricks[t.id]) { S.lastFound = t.id; renderCard(); return; }
+  for (const r of t.reveal) if (!S.extra.includes(r)) S.extra.push(r);
+  if (t.id === 't6') { // give A and B something to say once you switch algorithm
+    if (P.ops[0].level === 0 && P.ops[1].level === 0) Object.assign(P.ops[0], { ratio: 2, level: 0 });
+  }
+  toast(t.prompt + ' The new controls are glowing.');
+  renderRack(); renderCard(); save();
+  const first = W.get(t.reveal[0]); if (first) first.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+/* ---- the CFS map: the plugin editor's actual layout (hosts/clap/editor_ui.cpp) ---- */
+function renderMap() {
+  const box = $('map');
+  if (MOMENTS[S.cur].kind !== 'map') { box.hidden = true; return; }
+  box.hidden = false;
+  const rev = revealedSet(), got = id => id && rev.has(id) && isNamed(CTRL[id]);
+  const chips = items => h('div', { class: 'mchips' }, items.map(([name, id]) => h('span', { class: got(id) ? 'got' : '', title: got(id) ? 'You used this' : '' }, name)));
+  const col = (title, groups, cls) => h('div', { class: 'mcol' }, h('div', { class: 'mt' + (cls ? ' ' + cls : '') }, title),
+    groups.map(([g, items]) => [g ? h('div', { class: 'mg' }, g) : null, chips(items)]));
+  const opItems = L => [['Wave', L + '.wave'], ['Ratio', L + '.ratio'], ['Detune'], ['Level', L + '.level'], ['Feedback', L + '.fb'], ['Attack', L + '.a'], ['Decay', L + '.d'], ['Sustain', L + '.s'], ['Release', L + '.r'], ['Vel sens'], ['Key level'], ['Key rate'], ['Fixed freq'], ['Fixed Hz']];
+  const bar = page => h('div', { class: 'bar' }, h('span', { style: 'color:var(--amber);font-weight:700' }, 'CFS'), h('span', null, '[preset ▾] [Rescan] [name] [Save]'),
+    ['Synth', 'FX', 'Mod'].map(p => h('span', { class: 'tab' + (p === page ? ' cur' : '') }, p)), h('span', null, '· voices · meter'));
+  const synth = h('div', { class: 'cfspage' }, bar('Synth'), h('div', { class: 'cols' },
+    col('Algorithm', [[null, [['Diagram + 8 thumbnails', 'alg.pick']]], ['Global', [['Output'], ['Tuning A4'], ['Bend range']]],
+      ['Voice', [['Voice mode'], ['Glide'], ['Glide legato'], ['Priority'], ['FM 2x']]], ['Unison', [['Unison', 'uni.n'], ['Detune', 'uni.det'], ['Width', 'uni.width']]]]),
+    ...OPN.map((L, k) => col('Operator ' + L, [['role · envelope', opItems(L)]], k === 3 ? 'carrier' : '')),
+    col('Filter · LFOs', [['Filter', [['Filter', 'filter.mode'], ['Cutoff', 'filter.cutoff'], ['Resonance', 'filter.q'], ['Env amount', 'filter.env'], ['Key track', 'filter.kt'], ['Vel > cutoff'], ['Attack', 'filter.a'], ['Decay', 'filter.d'], ['Sustain', 'filter.s'], ['Release', 'filter.r']]],
+      ['LFO 1 (vibrato)', [['Rate', 'lfo1.rate'], ['Shape'], ['Delay'], ['Fade'], ['Key sync'], ['Vibrato', 'lfo1.vib'], ['Wheel > vib']]],
+      ['LFO 2 (filter, index)', [['Rate', 'lfo2.rate'], ['Shape', 'lfo2.shape'], ['Retrig', 'lfo2.retrig'], ['> cutoff', 'lfo2.cutoff'], ['> index']]]])));
+  const fxGroups = [['Drive', [['On'], ['Type'], ['Drive'], ['Tone'], ['Oversample'], ['Auto gain'], ['Output'], ['Mix']]], ['Crush', [['On'], ['Bits'], ['Rate'], ['Mix']]],
+    ['Chorus', [['On', 'chorus.on'], ['Rate', 'chorus.rate'], ['Depth', 'chorus.depth'], ['Delay'], ['Voices'], ['Mix', 'chorus.mix']]], ['Flanger', [['On'], ['Rate'], ['Delay'], ['Depth'], ['Feedback'], ['Mix']]],
+    ['Phaser', [['On'], ['Rate'], ['Center'], ['Depth'], ['Feedback'], ['Stages'], ['Mix']]],
+    ['Delay', [['On', 'delay.on'], ['Sync'], ['Note'], ['Time', 'delay.time'], ['Feedback', 'delay.fb'], ['Damping'], ['Ping-pong'], ['Glide'], ['Mix', 'delay.mix']]],
+    ['Reverb', [['On', 'reverb.on'], ['Decay', 'reverb.decay'], ['Size'], ['Predelay'], ['Damping'], ['Mod'], ['Low cut'], ['Mix', 'reverb.mix']]], ['Width', [['On'], ['Width']]]];
+  const fx = h('div', { class: 'cfspage fx' }, bar('FX'), h('div', { class: 'bar' }, 'voices  >  the effects below, in reading order  >  output'),
+    h('div', { class: 'cols' }, fxGroups.map(([g, items]) => col(g, [[null, items]]))));
+  const mod = h('div', { class: 'cfspage mod' }, bar('Mod'), h('div', { class: 'cols' },
+    col('Mod env', [[null, [['Attack'], ['Decay'], ['Sustain'], ['Release']]], ['Fixed routes', [['Vibrato', 'lfo1.vib'], ['Wheel > vib'], ['LFO2 > cutoff', 'lfo2.cutoff'], ['LFO2 > index']]]]),
+    col('Mod matrix: source x via -> destination', [[null, [['8 slots: source (LFO 1, LFO 2, Mod env, velocity, key, random...) x via -> destination (pitch, cutoff, index, amp, each operator\'s level...) and amount']]]])));
+  box.replaceChildren(h('h2', null, 'The three pages of the CFS editor'), h('div', { class: 'pages' }, synth, fx, mod),
+    h('ul', { class: 'tips' },
+      h('li', null, 'The preset menu is top left. E-piano, Bell hall, Supersaw and Wobble bass are there under those names.'),
+      h('li', null, 'Knobs: drag up or down, Shift for fine, double-click for the default. Ratio clicks to whole numbers unless you hold Ctrl (that\'s the Free switch here).'),
+      h('li', null, 'Each operator panel says what the operator does right now: "carrier", "modulates D", or "silent (level 0)".'),
+      h('li', null, 'There is no separate volume envelope: the carriers\' envelopes are the volume, the modulators\' envelopes are the brightness.'),
+      h('li', null, 'To hear a modulator on its own (like "Hear the pusher"), pick algorithm 8: all four operators become carriers.'),
+      h('li', null, 'Next to learn: the Mod page. Any source (an LFO, the Mod env, velocity...) can move almost any knob.')));
+}
+
+/* ---- presets ---- */
+function renderPresetBar() {
+  const row = $('presetRow'); row.replaceChildren();
+  for (const [key, pr] of Object.entries(PRESETS)) row.append(h('button', { class: 'btn' + (S.preset === key ? ' on' : ''), onclick: () => loadPreset(key) }, pr.name));
+  if (S.yours) row.append(h('button', { class: 'btn ghost', onclick: backToYours }, 'Back to your sound'));
+  const why = $('presetWhy');
+  if (!S.preset) why.textContent = 'Pick one: these are approximations of CFS factory presets, built from the same settings. The controls that make each one what it is get numbered badges.';
+  else {
+    const pr = PRESETS[S.preset];
+    why.replaceChildren(h('div', null, h('b', null, pr.name), ' (an approximation of the CFS factory preset). What makes it:'),
+      h('ol', null, pr.keys.map(([, txt]) => h('li', null, txt))));
+  }
+}
+function revealForPatch(p) { // show the controls a loaded sound actually uses
+  const add = id => { if (CTRL[id] && !S.extra.includes(id)) S.extra.push(id); };
+  p.ops.forEach((o, k) => {
+    if (o.level <= 0) return;
+    const L = OPN[k]; ['ratio', 'level', 'a', 'd', 's', 'r'].forEach(f => add(L + '.' + f));
+    if (o.wave) add(L + '.wave'); if (o.fb) add(L + '.fb');
+  });
+  if (p.alg !== 1) add('alg.pick');
+  if (p.filter.mode) ['filter.mode', 'filter.cutoff', 'filter.q', 'filter.env', 'filter.d'].forEach(add);
+  if (p.lfo2.cutoff) ['lfo2.cutoff', 'lfo2.rate', 'lfo2.shape', 'lfo2.retrig'].forEach(add);
+  if (p.uni.n > 1) ['uni.n', 'uni.det', 'uni.width'].forEach(add);
+  if (p.fx.reverb.on) ['reverb.on', 'reverb.mix', 'reverb.decay'].forEach(add);
+  if (p.fx.chorus.on) ['chorus.on', 'chorus.mix'].forEach(add);
+  if (p.fx.delay.on) ['delay.on', 'delay.mix'].forEach(add);
+}
+function loadPreset(key) {
+  const pr = PRESETS[key];
+  if (!S.preset) S.yours = clone(P);
+  P = pr.build(); S.preset = key; S.hl = pr.keys.map(k => k[0]); UI.solo = false;
+  pr.keys.forEach(([id]) => { if (!S.extra.includes(id)) S.extra.push(id); });
+  revealForPatch(P);
+  setOct(4 + pr.oct);
+  afterPatchSwap();
+  toast(`<b>${pr.name}</b> loaded. Play it, then look for the numbered controls.`);
+}
+function backToYours() {
+  if (S.yours) P = mergeInto(learnPatch(), S.yours);
+  S.yours = null; S.preset = null; S.hl = [];
+  afterPatchSwap();
+}
+function afterPatchSwap() {
+  send({ t: 'patch', p: compile(P) }); applyFx(false);
+  renderPresetBar(); renderRack(); renderDiagram(true); renderCard(); save();
+}
+
+/* ---- moments: moving and checking ---- */
+function goto(i) {
+  i = Math.max(0, Math.min(MOMENTS.length - 1, i));
+  if (UI.solo) { UI.solo = false; sendPatch(); }
+  S.cur = i; S.maxSeen = Math.max(S.maxSeen, i);
+  const m = MOMENTS[i];
+  T.stepNotes = 0;
+  if (m.steps && !S.done[m.id] && !S.setup[m.id] && m.setup) { m.setup(); S.setup[m.id] = true; sendPatch(); }
+  if (m.steps && !S.done[m.id]) { const st = m.steps[S.step[m.id] || 0]; if (st.enter) st.enter(); }
+  if (S.preset) { S.hl = []; }
+  S.lastOpened = null;
+  renderRail(); renderCard(); renderRack(); renderDiagram(true); renderMap(); save();
+  const spot = currentSpots()[0];
+  if (spot && W.get(spot)) setTimeout(() => { const el = W.get(spot) && W.get(spot).el; if (el && !inView(el)) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 60);
+  else if (m.kind === 'map') $('map').scrollIntoView({ block: 'start', behavior: 'smooth' });
+  evaluate();
+}
+function inView(el) { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight - 110; }
+let evaluating = false;
+function evaluate() {
+  if (evaluating) return; evaluating = true;
+  try {
+    const m = MOMENTS[S.cur];
+    if (m.steps && !S.done[m.id]) {
+      const k = S.step[m.id] || 0, st = m.steps[k];
+      if (st.check()) {
+        if (k + 1 < m.steps.length) {
+          S.step[m.id] = k + 1; T.stepNotes = 0;
+          const nx = m.steps[k + 1]; if (nx.enter) nx.enter();
+          renderCard(true); renderRack();
+        } else {
+          S.done[m.id] = true;
+          renderCard(true); renderRack(); renderRail(); renderDiagram(true);
+        }
+        save();
+      }
+    }
+    for (const t of TRICKS) {
+      if (S.tricks[t.id] || !trickUnlocked(t)) continue;
+      const rev = revealedSet();
+      if (!t.reveal.every(r => rev.has(r))) continue; // only once you can actually reach its controls
+      if (t.check()) {
+        S.tricks[t.id] = true; S.lastFound = t.id;
+        toast('<b>Secret found: ' + t.name + '.</b> ' + t.found);
+        renderCard(); renderRack(); renderDiagram(true); save();
+      }
+    }
+    if (m.kind === 'make') {
+      const c = CHALLENGES.find(x => x.id === S.chActive) || CHALLENGES[0];
+      const all = c.items.every(it => it.ok());
+      if (all && !S.ch[c.id]) { S.ch[c.id] = true; save(); renderCard(true); toast('<b>' + c.done + '</b>'); }
+      else renderCard();
+    }
+  } finally { evaluating = false; }
+}
+
+/* =====================================================================================================
+   8. PLAYING: computer keys and the touch strip
+   ===================================================================================================== */
+const KEYMAP = { KeyA: 0, KeyW: 1, KeyS: 2, KeyE: 3, KeyD: 4, KeyF: 5, KeyT: 6, KeyG: 7, KeyY: 8, KeyH: 9, KeyU: 10, KeyJ: 11, KeyK: 12, KeyO: 13, KeyL: 14, KeyP: 15, Semicolon: 16, Quote: 17 };
+const KEYLABEL = {}; Object.entries(KEYMAP).forEach(([code, n]) => { KEYLABEL[n] = code === 'Semicolon' ? ';' : code === 'Quote' ? '\'' : code.slice(3); });
+const sounding = new Map(); // a source (key code / pointer id) -> MIDI note
+let lastF0 = 0;
+function baseNote() { return 12 * (S.oct + 1); } // C of the current octave (S.oct 4 = C4 = MIDI 60)
+function noteName(n) { return ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][n % 12] + (Math.floor(n / 12) - 1); }
+function noteOn(src, n) {
+  if (n < 12 || n > 115) return;
+  ensureAudio();
+  if (sounding.has(src)) noteOff(src);
+  sounding.set(src, n);
+  send({ t: 'on', n });
+  lastF0 = 440 * Math.pow(2, (n - 69) / 12);
+  $('scopeNote').textContent = noteName(n) + ' · ' + lastF0.toFixed(1) + ' Hz';
+  T.notes++; T.stepNotes++;
+  if (n <= 48) T.lowNote = true;
+  if (UI.solo) T.soloHeard = true; else if (T.soloHeard) T.afterSolo = true;
+  markKeys(); evaluate();
+}
+function noteOff(src) {
+  if (!sounding.has(src)) return;
+  const n = sounding.get(src); sounding.delete(src);
+  if (![...sounding.values()].includes(n)) send({ t: 'off', n });
+  markKeys();
+}
+function allOff() { for (const src of [...sounding.keys()]) noteOff(src); send({ t: 'all' }); }
+function setOct(o) {
+  S.oct = Math.max(1, Math.min(7, o)); $('octLabel').textContent = 'C' + S.oct; renderKeys(); save();
+}
+window.addEventListener('keydown', e => {
+  const tag = (e.target && e.target.tagName) || '';
+  if (e.ctrlKey || e.metaKey || e.altKey || tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && e.target.type === 'text')) return;
+  if (e.code === 'KeyZ' || e.code === 'KeyX') { if (!e.repeat) setOct(S.oct + (e.code === 'KeyX' ? 1 : -1)); e.preventDefault(); return; }
+  if (!(e.code in KEYMAP)) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  noteOn(e.code, baseNote() + KEYMAP[e.code]);
+});
+window.addEventListener('keyup', e => { if (e.code in KEYMAP) noteOff(e.code); });
+window.addEventListener('blur', allOff);
+document.addEventListener('visibilitychange', () => { if (document.hidden) allOff(); });
+// The very first gesture anywhere starts the audio (browsers only allow sound after one).
+['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, () => ensureAudio(), { capture: true }));
+
+function renderKeys() {
+  const strip = $('strip'); strip.replaceChildren();
+  const b = baseNote(), whites = [], WHITE = [0, 2, 4, 5, 7, 9, 11];
+  for (let n = 0; n <= 24; n++) if (WHITE.includes(n % 12)) whites.push(n);
+  const kw = 100 / whites.length;
+  whites.forEach(off => {
+    const k = h('div', { class: 'w', 'data-n': b + off }); if (KEYLABEL[off]) k.append(h('span', { class: 'kl' }, KEYLABEL[off]));
+    strip.append(k);
+  });
+  whites.forEach((off, i) => {
+    if ([0, 2, 5, 7, 9].includes(off % 12) && off + 1 <= 24) {
+      const k = h('div', { class: 'b', 'data-n': b + off + 1, style: `left:calc(${(i + 1) * kw}% - ${kw * 0.32}%);width:${kw * 0.64}%` });
+      if (KEYLABEL[off + 1]) k.append(h('span', { class: 'kl' }, KEYLABEL[off + 1]));
+      strip.append(k);
+    }
+  });
+  markKeys();
+}
+function markKeys() {
+  const on = new Set(sounding.values());
+  document.querySelectorAll('#strip [data-n]').forEach(k => k.classList.toggle('down', on.has(+k.dataset.n)));
+}
+(function wireStrip() {
+  const strip = $('strip');
+  const noteAt = (x, y) => { const el = document.elementFromPoint(x, y); const k = el && el.closest && el.closest('#strip [data-n]'); return k ? +k.dataset.n : null; };
+  strip.addEventListener('pointerdown', e => {
+    e.preventDefault(); strip.setPointerCapture(e.pointerId);
+    const n = noteAt(e.clientX, e.clientY); if (n != null) noteOn('p' + e.pointerId, n);
+  });
+  strip.addEventListener('pointermove', e => { // glide across the keys
+    if (!sounding.has('p' + e.pointerId)) return;
+    const n = noteAt(e.clientX, e.clientY);
+    if (n != null && n !== sounding.get('p' + e.pointerId)) noteOn('p' + e.pointerId, n);
+  });
+  const up = e => noteOff('p' + e.pointerId);
+  strip.addEventListener('pointerup', up); strip.addEventListener('pointercancel', up);
+})();
+
+/* =====================================================================================================
+   9. THE SCOPE and the diagram's glow (one animation frame loop)
+   ===================================================================================================== */
+const scopeCv = $('scope');
+let tbuf = null, fbuf = null, lbuf = null, scopeGain = 0.05, lvl = 0;
+function drawScope() {
+  const dpr = window.devicePixelRatio || 1, w = scopeCv.clientWidth, hgt = scopeCv.clientHeight;
+  if (scopeCv.width !== Math.round(w * dpr)) { scopeCv.width = Math.round(w * dpr); scopeCv.height = Math.round(hgt * dpr); }
+  const g = scopeCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, hgt);
+  const wh = hgt * 0.52, sy = wh + 10, shh = hgt - sy;
+  g.fillStyle = '#13151a'; g.fillRect(0, 0, w, wh); g.fillRect(0, sy, w, shh);
+  g.strokeStyle = '#2a2e37'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, wh / 2); g.lineTo(w, wh / 2); g.stroke();
+  if (!AU.scopeA) {
+    g.fillStyle = '#6b7180'; g.font = '13px ' + getComputedStyle(document.body).fontFamily; g.textAlign = 'center';
+    g.fillText('Play a note to see it', w / 2, wh / 2 - 8); return;
+  }
+  if (!tbuf) { tbuf = new Float32Array(AU.scopeA.fftSize); fbuf = new Float32Array(AU.specA.frequencyBinCount); lbuf = new Float32Array(AU.levelA.fftSize); }
+  // Wave: start at a rising zero crossing so the picture stands still; show about three cycles of the note.
+  AU.scopeA.getFloatTimeDomainData(tbuf);
+  let start = 0;
+  for (let i = 1; i < 1024; i++) if (tbuf[i - 1] <= 0 && tbuf[i] > 0) { start = i; break; }
+  const spc = lastF0 ? AU.ctx.sampleRate / lastF0 : 200, span = Math.max(48, Math.min(tbuf.length - start - 1, Math.round(spc * 3)));
+  let mx = 0; for (let i = 0; i < tbuf.length; i++) mx = Math.max(mx, Math.abs(tbuf[i]));
+  scopeGain = Math.max(mx, scopeGain * 0.96, 0.02); // auto-scaled, so quiet sounds still show their shape
+  g.strokeStyle = '#ffa840'; g.lineWidth = 2; g.beginPath();
+  for (let i = 0; i <= span; i++) {
+    const x = i / span * w, y = wh / 2 - tbuf[start + i] / scopeGain * (wh * 0.42);
+    if (i) g.lineTo(x, y); else g.moveTo(x, y);
+  }
+  g.stroke();
+  // Spectrum: log frequency 40 Hz .. 16 kHz, -100 .. -10 dB; faint lines at whole-number harmonics of the note.
+  AU.specA.getFloatFrequencyData(fbuf);
+  const sr = AU.ctx.sampleRate, binHz = sr / AU.specA.fftSize, lo = Math.log(40), hi = Math.log(16000);
+  const xOf = f => (Math.log(f) - lo) / (hi - lo) * w;
+  if (lastF0) {
+    g.font = '10px ' + getComputedStyle(document.body).fontFamily; g.textAlign = 'center';
+    for (let k = 1; k <= 24; k++) {
+      const f = lastF0 * k; if (f > 16000) break;
+      const x = xOf(f); g.strokeStyle = k === 1 ? '#4a5060' : '#2e333d'; g.beginPath(); g.moveTo(x, sy); g.lineTo(x, hgt); g.stroke();
+      if (k <= 6 || k === 8) { g.fillStyle = '#6b7180'; g.fillText(k + '×', x, sy + 11); }
+    }
+  }
+  g.fillStyle = 'rgba(110,170,255,0.85)'; g.beginPath(); g.moveTo(0, hgt);
+  for (let px = 0; px <= w; px += 2) {
+    const f = Math.exp(lo + (hi - lo) * px / w), b = Math.min(fbuf.length - 1, Math.round(f / binHz));
+    let db = fbuf[b]; for (let j = Math.max(0, b - 2); j <= Math.min(fbuf.length - 1, b + 2); j++) db = Math.max(db, fbuf[j]);
+    const y = hgt - Math.min(1, Math.max(0, (db + 100) / 90)) * (shh - 14);
+    g.lineTo(px, y);
+  }
+  g.lineTo(w, hgt); g.closePath(); g.fill();
+}
+function frame() {
+  drawScope();
+  if (AU.levelA && lbuf) {
+    AU.levelA.getFloatTimeDomainData(lbuf);
+    let s = 0; for (let i = 0; i < lbuf.length; i++) s += lbuf[i] * lbuf[i];
+    const db = 10 * Math.log10(s / lbuf.length + 1e-12), target = Math.min(1, Math.max(0, (db + 55) / 40));
+    lvl = target > lvl ? target : lvl * 0.92 + target * 0.08;
+    $('flow').style.setProperty('--lvl', lvl.toFixed(3));
+  }
+  if (AU.statusFn) AU.status = AU.statusFn();
+  requestAnimationFrame(frame);
+}
+
+/* =====================================================================================================
+   10. START
+   ===================================================================================================== */
+$('vol').value = S.vol;
+$('vol').addEventListener('input', e => { setVolume(+e.target.value); save(); });
+$('presetBtn').addEventListener('click', () => {
+  const bar = $('presetBar'); bar.hidden = !bar.hidden; $('presetBtn').setAttribute('aria-expanded', String(!bar.hidden)); renderPresetBar();
+});
+$('stepbarUp').addEventListener('click', () => $('card').scrollIntoView({ block: 'start', behavior: 'smooth' }));
+$('octUp').addEventListener('click', () => setOct(S.oct + 1));
+$('octDown').addEventListener('click', () => setOct(S.oct - 1));
+$('flow').addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g && g.dataset.goto !== '') goto(+g.dataset.goto); });
+$('flow').addEventListener('keydown', e => { if (e.key === 'Enter') { const g = e.target.closest('[data-goto]'); if (g && g.dataset.goto !== '') goto(+g.dataset.goto); } });
+$('resetAll').addEventListener('click', () => {
+  const b = $('resetAll');
+  if (b.dataset.armed) { try { localStorage.removeItem(STORE); } catch (e) { /* fine */ } location.reload(); return; }
+  b.dataset.armed = '1'; b.textContent = 'Click again to forget all progress';
+  setTimeout(() => { delete b.dataset.armed; b.textContent = 'Reset my progress'; }, 4000);
+});
+let resizeT = 0;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { renderDiagram(true); updateWidgets(); }, 120); });
+// A debugging handle for the browser console: inspect the patch, the state, the audio graph.
+window.cfsLearn = { get patch() { return P; }, state: S, track: T, audio: AU, goto, setValue, noteOn, noteOff, MOMENTS };
+
+$('octLabel').textContent = 'C' + S.oct;
+renderKeys();
+goto(S.cur);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
