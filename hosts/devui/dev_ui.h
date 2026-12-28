@@ -1,7 +1,8 @@
 // dev_ui.h: a window to draw Dear ImGui panels in (L2.4, D12).
 //
-// DevUi owns the boring platform plumbing: a Win32 window, a Direct3D 11 device + swap chain, and the
-// ImGui context with its Win32/DX11 backends. A host's GUI loop then looks like:
+// DevUi owns the boring platform plumbing: a window, a GPU device and the ImGui context with its backends.
+// Windows: Win32 + Direct3D 11 (dev_ui.cpp). macOS: Cocoa + Metal (dev_ui_cocoa.mm). A host's GUI loop is the
+// same on both:
 //
 //     fss::devui::DevUi ui;
 //     if (!ui.open("CFS", 1280, 800)) return 1;
@@ -12,8 +13,10 @@
 //
 // This is the GUI thread. It must never be the audio thread: endFrame() blocks on vsync (~16 ms).
 //
-// The header is deliberately free of <windows.h> and <d3d11.h> (pimpl): those headers are huge, define
-// macros like `near`/`far`, and would leak into every file that includes this one.
+// On macOS all calls must come from the main thread (AppKit requires it).
+//
+// The header is deliberately free of platform headers (pimpl): <windows.h> is huge and defines macros like
+// `near`/`far`, and Cocoa headers only compile as Objective-C++. Neither should leak into the includers.
 #pragma once
 
 #include <memory>
@@ -23,12 +26,13 @@ namespace fss::devui {
 class DevUi {
 public:
     DevUi();
-    ~DevUi(); // closes the window and releases D3D/ImGui (RAII), if open() succeeded
+    ~DevUi(); // closes the window and releases GPU/ImGui (RAII), if open() succeeded
     DevUi(const DevUi&) = delete;
     DevUi& operator=(const DevUi&) = delete;
 
-    // Creates and shows the window (client area width x height, in pixels). `title` is UTF-8.
-    // Returns false (and prints the reason to stderr) if the window or D3D11 device can't be created.
+    // Creates and shows the window. width x height is the content area: pixels at 100 % scaling on Windows,
+    // points on macOS. Capped to fit the screen. `title` is UTF-8.
+    // Returns false (and prints the reason to stderr) if the window or GPU device can't be created.
     bool open(const char* title, int width, int height);
 
     // Pumps pending window messages and starts an ImGui frame. Returns false when the window has been
@@ -42,7 +46,7 @@ public:
     void requestClose();
 
 private:
-    struct Impl; // all the Win32/D3D11 state lives in dev_ui.cpp
+    struct Impl; // all the platform state lives in dev_ui.cpp / dev_ui_cocoa.mm
     std::unique_ptr<Impl> impl_;
 };
 

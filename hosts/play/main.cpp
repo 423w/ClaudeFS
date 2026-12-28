@@ -3,7 +3,8 @@
 //   fss_play [--exclusive] [--period FRAMES] [--frames N] [--demo | --demo16]
 //       --demo16 (L2.6): loads the FM pad at -30 dB, holds 16 notes, and prints the DSP load to the console
 //
-//   - Audio: the default output device (WASAPI; --exclusive --period 64 for ~6 ms latency, see L2.1).
+//   - Audio: the default output device (WASAPI: --exclusive --period 64 for ~6 ms
+//     latency, see L2.1; CoreAudio: --period 64 alone, macOS has no exclusive switch to throw).
 //   - Notes: mouse on the on-screen piano, the computer keyboard (Z..M / Q..U rows), and EVERY MIDI input
 //     device connected at startup.
 //   - Sound: every parameter in the param table, as sliders generated from it; preset buttons; MIDI CCs
@@ -12,7 +13,7 @@
 //
 // Threads:
 //   GUI (main) thread ── uiEvents_ (SPSC) ──► audio thread: notes from mouse/QWERTY, ParamChange from sliders
-//   WinMM thread(s)  ── per-device SPSC ──► audio thread: raw MIDI (notes, bend, CCs)
+//   MIDI thread(s)   ── per-device SPSC ──► audio thread: raw MIDI (notes, bend, CCs)
 //   audio thread     ── toGui_ (SPSC) ───► GUI thread: CC-driven parameter values (so sliders follow your
 //                                           hardware knobs) and MIDI-held keys (piano highlighting)
 //   audio thread     ── atomics ─────────► GUI thread: meters (peak, voices)
@@ -21,7 +22,7 @@
 #include "audio_device.h"
 #include "dev_ui.h"
 #include "keyboard.h"
-#include "midi_input_winmm.h"
+#include "midi_input.h"
 #include "midi_stream.h"
 #include "preset_library.h"
 
@@ -71,7 +72,7 @@ public:
     /// Open every MIDI input that exists right now (main thread, before audio starts).
     void openMidiInputs()
     {
-        const auto names = midi::MidiInputWinmm::listDevices();
+        const auto names = midi::MidiInput::listDevices();
         for (std::size_t i = 0; i < names.size() && midiCount_ < kMaxMidiInputs; ++i) {
             std::string err;
             if (midi_[midiCount_].open(static_cast<unsigned>(i), err)) {
@@ -187,7 +188,7 @@ private:
     std::array<Event, 256> events_{};
     util::SpscQueue<Event, 1024> uiEvents_;      // GUI → audio (a preset load sends ~56 events at once)
     util::SpscQueue<GuiMessage, 1024> toGui_;    // audio → GUI
-    std::array<midi::MidiInputWinmm, kMaxMidiInputs> midi_{};
+    std::array<midi::MidiInput, kMaxMidiInputs> midi_{};
     std::size_t midiCount_ = 0;                  // fixed before audio starts, so a plain size_t is fine
     std::vector<std::string> midiNames_;         // GUI thread only
     std::atomic<float> peak_{0.0f}, load_{0.0f}, loadPeak_{0.0f};
@@ -277,7 +278,7 @@ void drawMain(synth::Patch& patch, PlayHost& host, const standalone::DeviceInfo&
     ImGui::TextDisabled("Claude's FirstStreetSynthesis - dev surface (param table)");
     ImGui::Separator();
 
-    // Presets (L3.4): the factory bank (embedded .cfspatch files) and the user's folder, Documents\CFS Presets.
+    // Presets (L3.4): the factory bank (embedded .cfspatch files) and the user's folder (preset_library.h).
     static std::vector<preset_lib::PresetEntry> list = preset_lib::listPresets();
     static int current = -1;
     static char saveName[96] = "";
@@ -310,7 +311,7 @@ void drawMain(synth::Patch& patch, PlayHost& host, const standalone::DeviceInfo&
     ImGui::InputTextWithHint("##name", "preset name", saveName, sizeof saveName);
     ImGui::SameLine();
     if (ImGui::Button("Save") && preset_lib::savePreset(patch, saveName, status)) {
-        status = std::string("saved \"") + saveName + "\" in Documents\\CFS Presets";
+        status = std::string("saved \"") + saveName + "\" in " + preset_lib::kUserPresetDirLabel;
         list = preset_lib::listPresets();
     }
     if (!status.empty())

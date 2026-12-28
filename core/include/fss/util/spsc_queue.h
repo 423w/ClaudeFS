@@ -54,11 +54,14 @@
 
 namespace fss::util {
 
-// Bytes per cache line on every x86-64 and most ARM64 cores. C++17 offers
+// Bytes per cache line: 64 on every x86-64 and most ARM64 cores, 128 on Apple's M-series. C++17 offers
 // std::hardware_destructive_interference_size for this, but GCC warns that its value may differ between
 // compiler flags (an ABI hazard for a type used across libraries), so a documented constant is simpler.
-// (Apple M-series cores use 128-byte lines; padding to 64 there is a mild performance loss, not a bug.)
+#if defined(__APPLE__) && defined(__aarch64__)
+inline constexpr std::size_t kCacheLineBytes = 128;
+#else
 inline constexpr std::size_t kCacheLineBytes = 64;
+#endif
 
 #if defined(_MSC_VER)
 #pragma warning(push)

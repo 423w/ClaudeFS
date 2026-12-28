@@ -233,7 +233,7 @@ void stereoAndLevel()
     for (std::size_t i = L.size() / 2; i < L.size(); ++i)
         wet += 0.5 * (static_cast<double>(L[i]) * L[i] + static_cast<double>(R[i]) * R[i]);
     std::printf("calibration: 1.5 s reverb on noise, wet vs dry RMS: %+.1f dB (kOutGain %.2f)\n",
-                10.0 * std::log10((wet / (L.size() / 2)) / (dry / L.size())), fx::Reverb::kOutGain);
+                10.0 * std::log10((wet / static_cast<double>(L.size() / 2)) / (dry / static_cast<double>(L.size()))), fx::Reverb::kOutGain);
 }
 
 void bells(const std::filesystem::path& out)

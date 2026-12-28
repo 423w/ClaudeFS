@@ -44,7 +44,7 @@ std::vector<double> centroids(const StereoBuffer& b)
         for (std::size_t k = 1; k < win / 4; k += 2) { // every other bin up to 12 kHz is plenty for a centroid
             std::complex<double> x{};
             for (std::size_t n = 0; n < win; ++n) {
-                const double w = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * n / win);
+                const double w = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(n) / win);
                 x += w * 0.5 * (b.left[start + n] + b.right[start + n]) *
                      std::polar(1.0, -2.0 * std::numbers::pi * static_cast<double>(k * n) / win);
             }

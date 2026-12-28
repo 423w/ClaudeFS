@@ -14,11 +14,23 @@
 
 using namespace fss;
 
+namespace {
+// Setting an environment variable isn't standard C++: Windows and POSIX each have their own call.
+int setEnv(const char* name, const char* value)
+{
+#ifdef _WIN32
+    return _putenv_s(name, value);
+#else
+    return setenv(name, value, 1);
+#endif
+}
+} // namespace
+
 TEST_CASE("preset library: save, list, load; bad files fail with a message", "[presets]")
 {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "cfs_preset_test";
     std::filesystem::remove_all(dir);
-    REQUIRE(_putenv_s("CFS_PRESET_DIR", dir.string().c_str()) == 0);
+    REQUIRE(setEnv("CFS_PRESET_DIR", dir.string().c_str()) == 0);
     CHECK(preset_lib::userPresetDir() == dir);
 
     std::string error;
@@ -49,6 +61,6 @@ TEST_CASE("preset library: save, list, load; bad files fail with a message", "[p
     REQUIRE(preset_lib::loadPreset(list[0], p, name, error)); // a factory entry
     CHECK(name == "Init");
 
-    REQUIRE(_putenv_s("CFS_PRESET_DIR", "") == 0);
+    REQUIRE(setEnv("CFS_PRESET_DIR", "") == 0);
     std::filesystem::remove_all(dir);
 }

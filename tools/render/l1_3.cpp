@@ -92,8 +92,8 @@ void renderL1_3(const std::filesystem::path& dir)
                 n60 = i;
             n0 = i;
         }
-        std::printf("  %6.0f Hz: -60 dB after %7.2f ms, silent (idle) after %7.2f ms\n", fs, 1000.0 * n60 / fs,
-                    1000.0 * n0 / fs);
+        std::printf("  %6.0f Hz: -60 dB after %7.2f ms, silent (idle) after %7.2f ms\n", fs, 1000.0 * static_cast<double>(n60) / fs,
+                    1000.0 * static_cast<double>(n0) / fs);
     }
 }
 

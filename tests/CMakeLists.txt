@@ -50,6 +50,13 @@ add_executable(fss_tests
 target_link_libraries(fss_tests PRIVATE fss::core fss::wav fss::score fss::midi_message fss::preset_library fss_rt_trap fss::warnings
     Catch2::Catch2WithMain)
 
+# CoreMIDI, tested without hardware: the test creates a virtual MIDI source and plays into it. It skips itself
+# where the MIDI server isn't available (CI, sandboxes).
+if(APPLE)
+    target_sources(fss_tests PRIVATE test_midi_coremidi.cpp)
+    target_link_libraries(fss_tests PRIVATE fss::midi "-framework CoreMIDI" "-framework CoreFoundation")
+endif()
+
 # catch_discover_tests registers every TEST_CASE as its own CTest test (it runs `fss_tests --list-tests`
 # after each build). So `ctest` reports and re-runs tests individually instead of one big pass/fail.
 list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
@@ -64,11 +71,22 @@ if(TARGET fss_clap)
         Catch2::Catch2WithMain)
     catch_discover_tests(fss_clap_tests)
 
-    # The real DLL, loaded by our headless host exactly like a DAW would.
-    add_test(NAME clap_test_host COMMAND fss_clap_host $<TARGET_FILE:fss_clap>)
+    # What a DAW is given: the DLL on Windows, the bundle FOLDER on macOS.
+    if(APPLE)
+        set(_cfs_clap $<TARGET_BUNDLE_DIR:fss_clap>)
+    else()
+        set(_cfs_clap $<TARGET_FILE:fss_clap>)
+    endif()
+    # The real plugin, loaded by our headless host exactly like a DAW would.
+    add_test(NAME clap_test_host COMMAND fss_clap_host ${_cfs_clap})
+
+    # macOS refuses to load a plugin whose signature doesn't match its contents.
+    if(APPLE)
+        add_test(NAME clap_signature COMMAND codesign --verify --strict ${_cfs_clap})
+    endif()
 
     # clap-validator (free-audio): the community's conformance suite. --only-failed keeps the log short.
     if(FSS_CLAP_VALIDATOR_EXE)
-        add_test(NAME clap_validator COMMAND ${FSS_CLAP_VALIDATOR_EXE} validate --only-failed $<TARGET_FILE:fss_clap>)
+        add_test(NAME clap_validator COMMAND ${FSS_CLAP_VALIDATOR_EXE} validate --only-failed ${_cfs_clap})
     endif()
 endif()

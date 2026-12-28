@@ -83,3 +83,46 @@ TEST_CASE("toEvent: notes, velocity-0, bend and panic map to Engine events", "[m
     CHECK(e.frame == 5);
     CHECK_FALSE(toEvent(classify({0xF8, 0, 0, 0}), 0, e));   // system
 }
+
+TEST_CASE("unpackUmpWord: a MIDI 1.0 channel voice word becomes a MidiMessage", "[midi][ump]")
+{
+    // Type 2, group 5, note on channel 3, key 60, velocity 100. The group is ignored.
+    MidiMessage m;
+    REQUIRE(unpackUmpWord(0x25933C64u, 42, m));
+    CHECK((m.status == 0x93 && m.data1 == 60 && m.data2 == 100 && m.timestampMs == 42));
+
+    REQUIRE(unpackUmpWord(0x20E00040u, 0, m)); // pitch bend, centre
+    CHECK(classify(m).pitchBend == 0.0f);
+
+    REQUIRE(unpackUmpWord(0x20B001FFu, 0, m)); // a stray top bit in a data byte is masked off
+    CHECK((m.status == 0xB0 && m.data1 == 1 && m.data2 == 127));
+
+    static_assert(umpWordCount(0x20903C64u) == 1);
+}
+
+TEST_CASE("unpackUmpWord: other message types are ignored", "[midi][ump]")
+{
+    MidiMessage m{1, 2, 3, 4};
+    CHECK_FALSE(unpackUmpWord(0x10F80000u, 0, m)); // system real-time: clock
+    CHECK_FALSE(unpackUmpWord(0x30160000u, 0, m)); // sysex (first of 2 words)
+    CHECK_FALSE(unpackUmpWord(0x40903C00u, 0, m)); // MIDI 2.0 note on (first of 2 words)
+    CHECK_FALSE(unpackUmpWord(0x20003C64u, 0, m)); // type 2 but no status byte
+    CHECK_FALSE(unpackUmpWord(0x20F03C64u, 0, m)); // type 2 but a system status
+    CHECK((m.status == 1 && m.timestampMs == 4));  // untouched
+}
+
+TEST_CASE("umpWordCount: multi-word messages are stepped over whole", "[midi][ump]")
+{
+    // A sysex chunk whose second word looks like a note-on must not be read as one.
+    const std::uint32_t words[] = {0x30160102u, 0x20903C64u, 0x20803C00u};
+    std::vector<MidiMessage> out;
+    for (std::uint32_t w = 0; w < 3; w += umpWordCount(words[w]))
+    {
+        MidiMessage m;
+        if (unpackUmpWord(words[w], 0, m))
+            out.push_back(m);
+    }
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].status == 0x80);
+    CHECK(umpWordCount(0x50000000u) == 4);
+}

@@ -21,6 +21,19 @@ Then, in a PowerShell started with **Run as administrator** (writing to Program 
 No admin rights? `.\tools\install_clap.ps1 -Dest D:\Plugins\CLAP` (any folder), then add that folder in FL (step 2).
 **Close FL Studio before re-installing**: FL keeps the DLL open while it's loaded, and the copy fails ("file in use").
 
+### On a Mac
+```sh
+cmake --workflow --preset release          # builds build/release/hosts/clap/CFS.clap and runs every test
+tools/install_clap.sh                      # copies it to ~/Library/Audio/Plug-Ins/CLAP (no admin rights needed)
+```
+Quit FL Studio before re-installing. CFS.clap is a folder that Finder shows as one file; the build signs it for this
+Mac only ("ad-hoc"), so a copy sent to another Mac would be blocked (that's L6.5's job). Everything below applies to
+both systems, with these differences:
+- Search path: `~/Library/Audio/Plug-Ins/CLAP`. Presets: `~/Library/Audio/Presets/ClaudeFS/CFS/`.
+- The trace (section 6): Mac apps don't see your shell's variables. Run `launchctl setenv CFS_CLAP_TRACE 1`, restart
+  FL Studio, and read `/tmp/cfs_clap_trace.txt`. Turn it off with `launchctl unsetenv CFS_CLAP_TRACE`.
+- `gui.set_scale` is never called: macOS handles Retina scaling itself.
+
 ## 2. Let FL Studio find it
 1. **Options > Manage plugins** (the Plugin Manager).
 2. Under **Plugin search paths**, check that `C:\Program Files\Common Files\CLAP` is listed (it is by default);

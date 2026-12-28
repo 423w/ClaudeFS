@@ -6,7 +6,7 @@
 // clap_entry is a VARIABLE, not a function (L3.1's surprise): a const struct, initialized at compile time,
 // so no code of ours runs when the DLL is loaded. That matters during a scan, when a host may load hundreds
 // of plugins just to read their names.
-#include "editor_win32.h"
+#include "editor_window.h"
 #include "plugin.h"
 #include "plugin_instance.h"
 
@@ -55,24 +55,24 @@ const void* entryGetFactory(const char* factoryId)
 extern "C" {
 
 // CLAP_EXPORT is __declspec(dllexport) on Windows: it puts the symbol in the DLL's export table, where
-// GetProcAddress finds it. extern "C" stops C++ name mangling, so the exported name is exactly "clap_entry".
+// GetProcAddress finds it. On macOS it's visibility("default"), and dlsym finds it. extern "C" stops C++ name mangling, so the exported name is exactly "clap_entry".
 CLAP_EXPORT const clap_plugin_entry clap_entry = {CLAP_VERSION_INIT, entryInit, entryDeinit, entryGetFactory};
 
 // For the headless test host: draw the editor of an instance created by this DLL, find a control, save a
 // screenshot. Not part of CLAP; harmless if a host never calls them. Main thread only, like clap.gui.
-__declspec(dllexport) bool fss_debug_editor_render(const clap_plugin* p)
+CLAP_EXPORT bool fss_debug_editor_render(const clap_plugin* p)
 {
     auto* e = fss::plugin::FssClap::self(p)->editorWindow();
     if (e)
         e->renderNow();
     return e != nullptr;
 }
-__declspec(dllexport) bool fss_debug_editor_control_rect(const clap_plugin* p, std::uint32_t paramId, int* rect4)
+CLAP_EXPORT bool fss_debug_editor_control_rect(const clap_plugin* p, std::uint32_t paramId, int* rect4)
 {
     auto* e = fss::plugin::FssClap::self(p)->editorWindow();
     return e && e->controlRect(paramId, rect4);
 }
-__declspec(dllexport) bool fss_debug_editor_page(const clap_plugin* p, int page)
+CLAP_EXPORT bool fss_debug_editor_page(const clap_plugin* p, int page)
 {
     // False for a page that doesn't exist, so the test host can find out how many there are.
     auto* e = fss::plugin::FssClap::self(p)->editorWindow();
@@ -81,7 +81,7 @@ __declspec(dllexport) bool fss_debug_editor_page(const clap_plugin* p, int page)
     e->setPage(page);
     return true;
 }
-__declspec(dllexport) bool fss_debug_editor_snapshot(const clap_plugin* p, const char* bmpPath)
+CLAP_EXPORT bool fss_debug_editor_snapshot(const clap_plugin* p, const char* bmpPath)
 {
     auto* e = fss::plugin::FssClap::self(p)->editorWindow();
     return e && e->snapshot(bmpPath);
@@ -90,7 +90,7 @@ __declspec(dllexport) bool fss_debug_editor_snapshot(const clap_plugin* p, const
 #ifdef FSS_RT_TRAP_LINKED
 // Debug builds only: how many allocations happened inside a RealtimeGuard (process/flush) in this DLL.
 // The test host (fss_clap_host) reads it to prove the audio path never allocates. Not part of CLAP.
-__declspec(dllexport) std::uint64_t fss_debug_rt_violations() { return fss::util::realtimeViolations(); }
+CLAP_EXPORT std::uint64_t fss_debug_rt_violations() { return fss::util::realtimeViolations(); }
 #endif
 
 } // extern "C"

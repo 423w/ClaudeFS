@@ -14,7 +14,7 @@
 using namespace fss;
 
 namespace {
-// volatile so the compiler can't fold the multiply at compile time (constant folding ignores MXCSR).
+// volatile so the compiler can't fold the multiply at compile time (constant folding ignores MXCSR/FPCR).
 volatile float gTiny = 1e-30f;
 volatile float gScale = 1e-10f;
 } // namespace
@@ -22,7 +22,7 @@ volatile float gScale = 1e-10f;
 TEST_CASE("DenormalGuard: flushes denormal results inside the scope and restores the mode after", "[denormal]")
 {
     if (!util::DenormalGuard::supported())
-        SKIP("no MXCSR on this architecture");
+        SKIP("no flush-to-zero control on this architecture");
     const float before = gTiny * gScale; // 1e-40: a denormal
     CHECK(before != 0.0f);
     CHECK(std::fpclassify(before) == FP_SUBNORMAL);
@@ -38,7 +38,7 @@ TEST_CASE("DenormalGuard: flushes denormal results inside the scope and restores
 TEST_CASE("Engine::process leaves the caller's floating-point mode as it found it", "[denormal][engine]")
 {
     if (!util::DenormalGuard::supported())
-        SKIP("no MXCSR on this architecture");
+        SKIP("no flush-to-zero control on this architecture");
     Engine eng;
     eng.prepare(48000.0, 64);
     float l[64], r[64];

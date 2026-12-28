@@ -1,5 +1,5 @@
 // editor_ui.h: what CFS's editor draws (L3.5, D14 = Dear ImGui). Platform-independent: it only talks to
-// ImGui and to an EditorModel. The Win32 window, the D3D11 device and the timer live in editor_win32.*;
+// ImGui and to an EditorModel. The native window, the GPU device and the timer live in editor_win32.cpp / editor_cocoa.mm;
 // tests drive this file headlessly (an ImGui context with synthetic mouse input and no renderer at all).
 //
 // THE MODEL/VIEW SPLIT. The editor never owns parameter values. Every frame it reads the patch from the model
@@ -67,6 +67,10 @@ inline constexpr int kNumPages = static_cast<int>(std::size(kPageNames));
 
 /// Draw the whole editor as one ImGui window covering the display. Call between ImGui::NewFrame and Render.
 void drawEditor(EditorModel& model, EditorState& state);
+
+/// The editor's colours and spacing, scaled by `scale` (Windows: the DPI scale; macOS: 1, sizes are points).
+/// Both window implementations call it, so the two platforms look the same. Sets the CURRENT ImGui context.
+void applyEditorStyle(float scale);
 
 /// The size the editor is designed for, in logical pixels (at 100 % scaling), and the smallest that works.
 inline constexpr int kEditorWidth = 1120, kEditorHeight = 700;

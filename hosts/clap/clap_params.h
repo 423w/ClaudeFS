@@ -14,6 +14,7 @@
 #pragma once
 
 #include <fss/synth/params.h>
+#include <fss/util/parse_float.h>
 
 #include <clap/ext/params.h>
 
@@ -161,12 +162,12 @@ inline bool valueToText(const synth::ParamInfo& p, double hostValue, char* out, 
                 return toHost(p, static_cast<float>(v));
         }
     }
-    // std::from_chars: locale-independent (a German Windows locale won't turn "0.5" into 0), no allocation.
+    // from_chars semantics: locale-independent (a German Windows locale won't turn "0.5" into 0), no allocation.
     float plain = 0.0f;
     const char* first = text.data();
     if (*first == '+')
         ++first; // from_chars rejects a leading '+', people type it
-    const auto [ptr, ec] = std::from_chars(first, text.data() + text.size(), plain);
+    const auto [ptr, ec] = util::parseFloat(first, text.data() + text.size(), plain);
     if (ec != std::errc{} || ptr == first || !std::isfinite(plain))
         return std::nullopt;
     return toHost(p, plain);

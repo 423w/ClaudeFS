@@ -6,6 +6,7 @@
 #include <fss/synth/patch_io.h>
 
 #include <fss/synth/params.h>
+#include <fss/util/parse_float.h>
 
 #include <array>
 #include <charconv>
@@ -148,7 +149,7 @@ PatchLoad patchFromText(std::string_view text)
         const char* first = value.data();
         if (!value.empty() && *first == '+')
             ++first;
-        const auto [vp, ec] = std::from_chars(first, value.data() + value.size(), v);
+        const auto [vp, ec] = util::parseFloat(first, value.data() + value.size(), v);
         if (value.empty() || ec != std::errc{} || vp != value.data() + value.size() || !std::isfinite(v))
             return fail("the value must be a finite number", lineNo);
 

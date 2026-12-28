@@ -6,7 +6,7 @@
 // and runBlock() (the audio path), then the parameter sync (main thread side).
 #include "plugin.h"
 
-#include "editor_win32.h"
+#include "editor_window.h"
 #include "plugin_instance.h"
 #include "state_v0.h"
 
@@ -628,14 +628,14 @@ bool FssClap::paramTextToValue(clap_id id, const char* text, double* out) const
 }
 
 // =====================================================================================================
-// The editor [main] (L3.5). Win32 + Dear ImGui; see editor_win32.h and editor_ui.h.
+// The editor [main] (L3.5). A child window + Dear ImGui; see editor_window.h and editor_ui.h.
 // =====================================================================================================
 
 bool FssClap::guiCreate(const char* api, bool isFloating)
 {
-    // Embedded Win32 only. (Floating windows and other platforms' APIs can come later; a host that wants
-    // floating asks first with is_api_supported and gets "no".)
-    if (isFloating || !api || std::strcmp(api, CLAP_WINDOW_API_WIN32) != 0)
+    // Embedded, in this platform's native window type, only. (A host that wants floating asks first with
+    // is_api_supported and gets "no".)
+    if (isFloating || !api || std::strcmp(api, kWindowApi) != 0)
         return false;
     editor_ = std::make_unique<EditorWindow>(*this);
     Trace::log(this, "gui.create");
@@ -653,8 +653,7 @@ bool FssClap::guiSetScale(double scale)
     Trace::log(this, "gui.set_scale %.2f", scale);
     if (!editor_)
         return false;
-    editor_->setScale(scale);
-    return true;
+    return editor_->setScale(scale);
 }
 
 bool FssClap::guiGetSize(std::uint32_t* width, std::uint32_t* height)
@@ -682,7 +681,7 @@ bool FssClap::guiSetSize(std::uint32_t width, std::uint32_t height)
 bool FssClap::guiSetParent(const clap_window* window)
 {
     Trace::log(this, "gui.set_parent");
-    return editor_ && window && editor_->setParent(window->win32);
+    return editor_ && window && editor_->setParent(window->ptr);
 }
 
 bool FssClap::guiShow()
@@ -852,12 +851,12 @@ const clap_plugin_latency kLatencyExt = {
 
 const clap_plugin_gui kGuiExt = {
     [](const clap_plugin*, const char* api, bool isFloating) -> bool {
-        return !isFloating && api && std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0;
+        return !isFloating && api && std::strcmp(api, kWindowApi) == 0;
     },
     [](const clap_plugin*, const char** api, bool* isFloating) -> bool {
         if (!api || !isFloating)
             return false;
-        *api = CLAP_WINDOW_API_WIN32;
+        *api = kWindowApi;
         *isFloating = false;
         return true;
     },

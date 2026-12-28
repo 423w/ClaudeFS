@@ -1,6 +1,6 @@
 // midi_stream.h: MIDI byte-stream parsing (running status) and MIDI → fss::Event (L2.3).
 //
-// WinMM hands us complete messages, but a raw MIDI stream (a serial port, a MIDI file's track data, some
+// WinMM and CoreMIDI hand us complete messages, but a raw MIDI stream (a serial port, a MIDI file's track data, some
 // USB drivers) is just bytes, and senders may use RUNNING STATUS: after `90 3C 64` (note on, C4) the
 // next note can be sent as `3E 64` with no status byte. The receiver must remember the last status.
 //

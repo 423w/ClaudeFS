@@ -1,6 +1,6 @@
 // midi_message.h: MIDI 1.0 short messages, and a pure function that classifies them (L2.3).
 //
-// Pure and portable on purpose: no WinMM, no I/O, so the tests can feed it raw bytes on any OS, and the
+// Pure and portable on purpose: no WinMM or CoreMIDI, no I/O, so the tests can feed it raw bytes on any OS, and the
 // CLAP host (Branch 5) can reuse it, because CLAP also delivers MIDI 1.0 as three raw bytes.
 //
 // MIDI 1.0 in one paragraph [MIDI-SPEC]: a message is one *status* byte (top bit set, 0x80..0xFF) and
@@ -14,8 +14,8 @@
 //   0xDn press       Channel pressure / aftertouch (one data byte)
 //   0xEn lsb msb     Pitch Bend: a 14-bit value, LSB first; 8192 = centre
 //   0xF0..0xFF       System messages (sysex, clock, active sensing, ...): not per-channel
-// Running status (a sender may omit a repeated status byte) is a *byte-stream* concern. WinMM and CLAP
-// both hand us complete 3-byte messages with the status filled back in, so nothing here deals with it.
+// Running status (a sender may omit a repeated status byte) is a *byte-stream* concern. WinMM, CoreMIDI
+// and CLAP all hand us complete messages with the status filled back in, so nothing here deals with it.
 // (A raw byte-stream parser with running status is part of the L2.3 lesson proper; see the journal.)
 #pragma once
 
@@ -30,7 +30,7 @@ struct MidiMessage
     std::uint8_t status = 0;      // type in the high nibble + channel in the low nibble (channel messages)
     std::uint8_t data1 = 0;       // 0..127: key, CC number, program, pressure, or pitch-bend LSB
     std::uint8_t data2 = 0;       // 0..127: velocity, CC value, or pitch-bend MSB (0 if unused)
-    std::uint32_t timestampMs = 0; // WinMM: milliseconds since midiInStart(); used for jitter work later
+    std::uint32_t timestampMs = 0; // milliseconds since the input was opened; used for jitter work later
 };
 
 // WinMM packs a short message into a 32-bit integer, status in the lowest byte:
@@ -43,6 +43,28 @@ constexpr MidiMessage unpackShortMessage(std::uint32_t packed, std::uint32_t tim
                        static_cast<std::uint8_t>((packed >> 8) & 0x7Fu),
                        static_cast<std::uint8_t>((packed >> 16) & 0x7Fu),
                        timestampMs};
+}
+
+// CoreMIDI delivers Universal MIDI Packets (UMP, from the MIDI 2.0 spec): a stream of 32-bit words. The
+// top 4 bits of a message's first word are its *message type*, which also fixes how many words it has.
+constexpr std::uint32_t umpWordCount(std::uint32_t firstWord) noexcept
+{
+    constexpr std::uint8_t words[16] = {1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4};
+    return words[firstWord >> 28];
+}
+
+// Type 2 is a MIDI 1.0 channel voice message in one word:
+//   bits 28-31 type (2), 24-27 group (which of 16 virtual cables: ignored), 16-23 status, 8-15 data1, 0-7 data2.
+// Returns false (leaving `out` alone) for every other type: system/real-time (1), sysex (3), MIDI 2.0 (4)...
+// Note the byte order differs from WinMM's packed DWORD: there the status is the LOWEST byte.
+constexpr bool unpackUmpWord(std::uint32_t word, std::uint32_t timestampMs, MidiMessage& out) noexcept
+{
+    const auto status = static_cast<std::uint8_t>((word >> 16) & 0xFFu);
+    if ((word >> 28) != 0x2u || status < 0x80u || status >= 0xF0u)
+        return false;
+    out = MidiMessage{status, static_cast<std::uint8_t>((word >> 8) & 0x7Fu),
+                      static_cast<std::uint8_t>(word & 0x7Fu), timestampMs};
+    return true;
 }
 
 enum class MidiKind : std::uint8_t

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -83,7 +84,22 @@ struct Golden {
 // One table per build type: an unoptimized (Debug) build rounds some float operations differently from an
 // optimized one (5 of the 12 hashes differ between them), so each is compared with the old code built the
 // same way. Both tables were produced from commit 0c31d7f (Debug: /Od /Ob0 /RTC1, like CMake's Debug preset).
-#ifndef NDEBUG
+//
+// THIRD TABLE (0.6.1): Apple Silicon with Clang, also produced from commit 0c31d7f, built on the Mac. One table
+// is enough there: -O0 and -O3 give the same bits, because without -ffast-math and with -ffp-contract=off (see
+// core/CMakeLists.txt) Clang never changes how a float expression rounds. Seven of the twelve are the SAME hashes
+// as on Windows. The other five (Reso pluck, Wobble bass, FM pad, Legato bass, Init) differ because exp, exp2 and
+// tan come from the OS: Apple's and Microsoft's results can differ in the last bit.
+#if defined(__APPLE__) && defined(__aarch64__)
+constexpr Golden kGolden[] = {
+    {"E-piano", 0xcdd95f928d5a0043ull},     {"FM bass", 0x411363fee2563973ull}, // = Windows
+    {"Reso pluck", 0x1f26d26ae59613cbull},  {"Wobble bass", 0x3da334124b7e51efull},
+    {"FM pad", 0x3a4962b7f67e5cc3ull},      {"Legato bass", 0xfa6fefad40d8c4c3ull},
+    {"Bell", 0xeba676492b8da4fbull},        {"Brass", 0x6017734a7a234253ull}, // = Windows
+    {"Organ", 0xb4fb85818c6e1dbbull},       {"Marimba", 0x1175d8013787c483ull}, // = Windows
+    {"E-piano chorus", 0x43d409a9e520f198ull}, {"Init", 0x321461f891537e37ull}, // chorus = Windows
+};
+#elif !defined(NDEBUG)
 constexpr Golden kGolden[] = {
     {"E-piano", 0xcdd95f928d5a0043ull},     {"FM bass", 0x411363fee2563973ull},
     {"Reso pluck", 0xa63081745282d4e7ull},  {"Wobble bass", 0x957171c571436303ull},
@@ -128,21 +144,25 @@ TEST_CASE("mod matrix golden test, with the mod wheel: optional raw dump for a b
     // slots (lfo1·(fade·vib) + lfo1·(wheel·wheelVib)) where L1.11 had lfo1·(vib·fade + wheel·wheelVib): the same
     // maths, rounded differently. Set CFS_GOLDEN_DUMP=<folder> to write each preset's render as raw float32
     // (L block then R block); the L4.1 journal compares the pre- and post-matrix dumps.
+    std::string folder;
+#ifdef _WIN32
     char* dir = nullptr;
     std::size_t len = 0;
-    if (_dupenv_s(&dir, &len, "CFS_GOLDEN_DUMP") != 0 || !dir) {
+    if (_dupenv_s(&dir, &len, "CFS_GOLDEN_DUMP") == 0 && dir)
+        folder = dir;
+    std::free(dir);
+#else
+    if (const char* dir = std::getenv("CFS_GOLDEN_DUMP"))
+        folder = dir;
+#endif
+    if (folder.empty()) {
         SUCCEED("CFS_GOLDEN_DUMP not set: nothing to dump");
         return;
     }
-    const std::string folder(dir);
-    std::free(dir);
     for (const synth::presets::NamedPreset& p : synth::presets::kFactoryPresets) {
         const auto x = goldenRender(p.make(), true);
-        std::FILE* f = nullptr;
-        if (fopen_s(&f, (folder + "/" + p.name + ".f32").c_str(), "wb") == 0 && f) {
-            std::fwrite(x.data(), sizeof(float), x.size(), f);
-            std::fclose(f);
-        }
+        std::ofstream f(folder + "/" + p.name + ".f32", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(x.data()), static_cast<std::streamsize>(x.size() * sizeof(float)));
     }
 }
 

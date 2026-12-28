@@ -66,13 +66,13 @@ Recommendation: ADSR now, and generalize to multi-segment in Branch 4 if you wan
 Voice count (8? 16? 32?), steal policy (oldest, quietest, same-key retrigger), and how fast
 a stolen voice fades out (avoids clicks).
 
-### D9. Standalone audio backend: `DECIDED` → miniaudio 0.11.23 (FetchContent, SHA-256 pinned), WASAPI shared or exclusive  *(L2.1, see Log)*
+### D9. Standalone audio backend: `DECIDED` → miniaudio 0.11.23 (FetchContent, SHA-256 pinned), WASAPI shared or exclusive; Core Audio on macOS (D19)  *(L2.1, see Log)*
 - **miniaudio** (single header, MIT-0/public domain): fastest path. Recommended.
 - Raw **WASAPI**: COM, event-driven buffers, the real Windows plumbing. A great optional deep dive.
 - RtAudio / PortAudio: older, solid.
 - JUCE `AudioDeviceManager`: easy if you've already committed to JUCE.
 
-### D10. MIDI input: `DECIDED` → WinMM `midiIn*` by hand  *(L2.3, see Log)*
+### D10. MIDI input: `DECIDED` → WinMM `midiIn*` by hand; CoreMIDI on macOS (D19)  *(L2.3, see Log)*
 WinMM `midiInOpen` by hand (simple C API on Windows 10; teaches callbacks and raw MIDI bytes) vs
 RtMidi / libremidi (cross-platform). Recommendation: WinMM by hand. It's small.
 
@@ -93,7 +93,7 @@ MIDI CC knobs only / Dear ImGui window / terminal UI. Dear ImGui is quick and le
 Recommendation: CLAP by hand first (L3.2). Use JUCE later if you want its GUI toolkit. Because the core is
 host-agnostic, both can coexist.
 
-### D14. GUI technology: `DECIDED` → Dear ImGui in an embedded Win32 child window (D3D11)  *(L3.5, see Log)*
+### D14. GUI technology: `DECIDED` → Dear ImGui in an embedded Win32 child window (D3D11); `NSView` + Metal on macOS (D19)  *(L3.5, see Log)*
 JUCE components / Dear ImGui embedded in the host window / VSTGUI / a WebView UI (HTML/JS) /
 hand-rolled with a 2D library. Trade-offs: control vs. effort vs. how pretty it gets.
 
@@ -112,6 +112,8 @@ Recommendation: build Freeverb to learn, then pick FDN or Dattorro as the "real"
 If you copy GPL code (Dexed, Surge XT, Vital), FSS must be GPL. MIT, Apache, or BSD code (msfa, Mutable
 Instruments, Signalsmith DSP, CLAP, VST3 3.8+, miniaudio) is fine with any license as long as you keep
 the notices. JUCE: AGPLv3 or a JUCE licence. *Reading* any of it to learn is fine. (This isn't legal advice.)
+
+### D19. Second platform: `DECIDED` → macOS on Apple Silicon, native (Cocoa + Metal + CoreMIDI), same CLAP  *(0.6.1, see Log)*
 
 ---
 
@@ -577,6 +579,33 @@ belongs to is recorded here and in each lesson's commit message instead.
 **Revisit if:** L6.5 (shipping) picks a public scheme (1.0.0 for the first release).
 **The owner might choose differently if:** they value reading the lesson straight off the version and never install
 over an older build (then 0.4.2 after 0.5.5 is harmless in practice).
+
+### 2026-12-28: D19 decided (CFS, 0.6.1): macOS on Apple Silicon, native, one source file per OS
+**Decision.** The Mac is a second full platform, not a side build. `core/` is shared; everything OS-specific sits
+behind one header per job with one source file per OS. The Mac side is: an embedded `NSView` drawn by Dear ImGui's
+Metal backend (editor), plain Cocoa (dev UI, `fss_play`), CoreMIDI by hand (standalone MIDI), miniaudio's Core Audio backend,
+and a `CFS.clap` **bundle** with an ad-hoc signature. Four smaller choices inside it:
+1. **`-ffp-contract=off`** for GCC and Clang. By default Clang fuses `a * b + c` into one instruction with one
+   rounding, which MSVC doesn't do on x64, so the same source gives different bits.
+2. **Oldest macOS: 13.3**, the first whose C++ library can print floats with `std::to_chars`. Reading them
+   (`std::from_chars`) needs macOS 26, so `util::parseFloat` replaces it there.
+3. **User presets in `~/Library/Audio/Presets/ClaudeFS/CFS`**, where macOS plugins keep theirs.
+4. **arm64 only**, built with the Command Line Tools.
+**Options considered.** GUI: ImGui's own `imgui_impl_osx` input layer inside the plugin, OpenGL, a framework (JUCE,
+iPlug2). MIDI: RtMidi. Floating point: leave contraction on and give each platform its own golden hashes for
+everything. Binaries: universal (arm64 + x86_64).
+**Why.** The existing split already had the right shape (D9, D10, D14), so a framework would have replaced working
+code to solve a problem of about four files. `imgui_impl_osx` installs app-wide event monitors, which is fine in our
+own app (the dev UI uses it) and rude inside someone else's DAW. OpenGL is deprecated on macOS; Metal is what the
+system composites with. Contraction off costs about 5-9 % CPU here (median 146.7 vs 135.1 us per 256-frame block at
+16 voices) and buys this: 7 of the 12 golden presets are **bit-identical to Windows**. The other 5 differ only
+through the OS's `exp`/`exp2`/`tan`. A port that proves itself against the old machine's hashes is worth 0.2 % of a
+core.
+**Revisit if:** CPU gets tight on the Mac (turn contraction on, accept separate hashes); an Intel Mac turns up
+(universal build); CFS is given to anyone else (L6.5: a Developer ID signature and notarization, which an ad-hoc
+signature doesn't replace); Ableton Live matters (it doesn't load CLAP: VST3 or AU through clap-wrapper, L3.3).
+**The owner might choose differently if:** they'd rather maintain one GUI file than two (JUCE, or SDL for the
+standalone apps), or they value the last 5-9 % of CPU over identical bits.
 
 <!-- Append entries like:
 ### 2026-11-20: D5 decided: double phase in [0,1)

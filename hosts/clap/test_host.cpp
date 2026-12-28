@@ -1,21 +1,22 @@
 // test_host.cpp: fss_clap_host, a small headless CLAP host (L3.2). It does to CFS.clap what a DAW does,
-// minus the DAW: LoadLibrary, find clap_entry, walk the factory, create instances, activate, process with
+// minus the DAW: load the library, find clap_entry, walk the factory, create instances, activate, process with
 // awkward block sizes, automate, save and load state, re-activate at other sample rates. Then it checks the
 // results. Claude can't drive FL Studio; this, the unit tests and clap-validator are what it can check.
+// Everything operating-system specific is behind test_host_platform.h.
 //
-//   fss_clap_host <path\to\CFS.clap> [--bench]
+//   fss_clap_host <path to CFS.clap> [--bench] [--snapshot <file.bmp> [--page N]]
 //
 // Exit code = number of failed checks (0 = all good). Output is ASCII (Windows console code page).
 #include "clap_params.h"
+#include "editor_window.h"
 #include "midi_message.h"
 #include "midi_stream.h"
+#include "test_host_platform.h"
 
 #include <clap/clap.h>
 #include <fss/engine.h>
 #include <fss/event.h>
 #include <fss/synth/params.h>
-
-#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
@@ -135,7 +136,7 @@ struct InStream {
 // ---- the plugin, as a host sees it ------------------------------------------------------------------
 
 struct Library {
-    HMODULE dll = nullptr;
+    void* dll = nullptr;
     const clap_plugin_entry* entry = nullptr;
     const clap_plugin_factory* factory = nullptr;
 };
@@ -353,18 +354,6 @@ using EditorRect = bool (*)(const clap_plugin*, std::uint32_t, int*);
 using EditorSnapshot = bool (*)(const clap_plugin*, const char*);
 using EditorPage = bool (*)(const clap_plugin*, int);
 
-/// A hidden top-level window standing in for FL Studio's plugin window.
-HWND makeHostWindow()
-{
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"fss_clap_host_window";
-    RegisterClassW(&wc); // fails harmlessly if already registered
-    return CreateWindowExW(0, wc.lpszClassName, L"host", WS_OVERLAPPEDWINDOW, 0, 0, 1400, 900, nullptr, nullptr,
-                           wc.hInstance, nullptr); // never shown: the editor renders off screen just the same
-}
-
 /// Process one 64-frame block so editor gestures reach the host as out_events.
 void pump(Instance& inst, OutEvents& out)
 {
@@ -385,28 +374,31 @@ void pump(Instance& inst, OutEvents& out)
 
 void testEditor(const Library& lib, const char* snapshotPath, int snapshotPage)
 {
-    const auto render = reinterpret_cast<EditorRender>(GetProcAddress(lib.dll, "fss_debug_editor_render"));
-    const auto rectOf = reinterpret_cast<EditorRect>(GetProcAddress(lib.dll, "fss_debug_editor_control_rect"));
-    const auto snap = reinterpret_cast<EditorSnapshot>(GetProcAddress(lib.dll, "fss_debug_editor_snapshot"));
+    const auto render = reinterpret_cast<EditorRender>(hostplat::findSymbol(lib.dll, "fss_debug_editor_render"));
+    const auto rectOf = reinterpret_cast<EditorRect>(hostplat::findSymbol(lib.dll, "fss_debug_editor_control_rect"));
+    const auto snap = reinterpret_cast<EditorSnapshot>(hostplat::findSymbol(lib.dll, "fss_debug_editor_snapshot"));
     check(render && rectOf && snap, "debug exports present");
     if (!render || !rectOf || !snap)
         return;
-    const HWND hostA = makeHostWindow(), hostB = makeHostWindow();
+    void* const hostA = hostplat::createHostWindow();
+    void* const hostB = hostplat::createHostWindow();
     Instance a(lib), b(lib);
     const auto* gui = static_cast<const clap_plugin_gui*>(a.p->get_extension(a.p, CLAP_EXT_GUI));
     check(gui != nullptr, "clap.gui extension");
     if (!gui)
         return;
-    check(gui->is_api_supported(a.p, CLAP_WINDOW_API_WIN32, false), "embedded Win32 supported");
-    check(!gui->is_api_supported(a.p, CLAP_WINDOW_API_WIN32, true), "floating declined (asked first, as hosts do)");
+    const std::string supported = std::string("embedded ") + hostplat::kWindowName + " supported";
+    check(gui->is_api_supported(a.p, plugin::kWindowApi, false), supported.c_str());
+    check(!gui->is_api_supported(a.p, plugin::kWindowApi, true), "floating declined (asked first, as hosts do)");
     a.p->activate(a.p, 48000.0, 1, 512);
     a.p->start_processing(a.p);
-    bool ok = gui->create(a.p, CLAP_WINDOW_API_WIN32, false) && gui->set_scale(a.p, 1.0);
+    // set_scale succeeds only where the host is the one who knows the scale (Win32).
+    bool ok = gui->create(a.p, plugin::kWindowApi, false) && gui->set_scale(a.p, 1.0) == hostplat::kHostSetsScale;
     std::uint32_t w = 0, h = 0;
     ok = ok && gui->get_size(a.p, &w, &h);
     clap_window win{};
-    win.api = CLAP_WINDOW_API_WIN32;
-    win.win32 = hostA;
+    win.api = plugin::kWindowApi;
+    win.ptr = hostA;
     ok = ok && gui->set_parent(a.p, &win) && gui->show(a.p);
     check(ok, "create, set_scale, get_size, set_parent, show");
     std::printf("    editor size %ux%u\n", w, h);
@@ -414,22 +406,23 @@ void testEditor(const Library& lib, const char* snapshotPath, int snapshotPage)
     // Two editors at once: each has its own ImGui context. Render them interleaved.
     const auto* guiB = static_cast<const clap_plugin_gui*>(b.p->get_extension(b.p, CLAP_EXT_GUI));
     clap_window winB{};
-    winB.api = CLAP_WINDOW_API_WIN32;
-    winB.win32 = hostB;
-    const bool okB = guiB->create(b.p, CLAP_WINDOW_API_WIN32, false) && guiB->set_parent(b.p, &winB) && guiB->show(b.p);
+    winB.api = plugin::kWindowApi;
+    winB.ptr = hostB;
+    const bool okB = guiB->create(b.p, plugin::kWindowApi, false) && guiB->set_parent(b.p, &winB) && guiB->show(b.p);
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     for (int f = 0; f < 120; ++f) {
         render(a.p);
         render(b.p);
+        hostplat::idle();
     }
     const double msPerFrame = std::chrono::duration<double, std::milli>(clock::now() - t0).count() / 240.0;
     check(okB, "a second instance's editor open at the same time");
-    std::printf("    %.2f ms per editor frame (CPU, main thread, incl. D3D11 submit)\n", msPerFrame);
+    std::printf("    %.2f ms per editor frame (CPU, main thread, incl. %s submit)\n", msPerFrame, hostplat::kGpuName);
 
     // Every parameter has a control, and we know where each one is. Since L5.1 the editor has pages: look at
     // each, then come back to the first (the drag below needs the cutoff knob).
-    const auto setPage = reinterpret_cast<EditorPage>(GetProcAddress(lib.dll, "fss_debug_editor_page"));
+    const auto setPage = reinterpret_cast<EditorPage>(hostplat::findSymbol(lib.dll, "fss_debug_editor_page"));
     check(setPage != nullptr, "debug export fss_debug_editor_page present");
     std::vector<bool> found(synth::kParams.size(), false);
     int pages = 0;
@@ -452,23 +445,23 @@ void testEditor(const Library& lib, const char* snapshotPath, int snapshotPage)
     // Drag the cutoff knob upward with real mouse messages, the way a user does.
     int rc[4] = {};
     rectOf(a.p, synth::param_id::kCutoff, rc);
-    const HWND child = FindWindowExW(hostA, nullptr, L"CFS_PluginEditor", nullptr);
+    void* const child = hostplat::findEditorView(hostA);
     check(child != nullptr, "the editor is a child of the host's window");
     double before = 0, after = 0;
     a.params->get_value(a.p, synth::param_id::kCutoff, &before);
     const int x = (rc[0] + rc[2]) / 2, y = rc[1] + (rc[3] - rc[1]) / 3;
     OutEvents out;
-    auto at = [](int px, int py) { return static_cast<LPARAM>(MAKELONG(px, py)); };
-    SendMessageW(child, WM_MOUSEMOVE, 0, at(x, y));
+    using hostplat::Mouse;
+    hostplat::sendMouse(child, Mouse::Move, x, y);
     render(a.p);
-    SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at(x, y));
+    hostplat::sendMouse(child, Mouse::Down, x, y);
     render(a.p);
     for (int step = 1; step <= 6; ++step) { // 60 px up, in steps, rendering in between (like real frames)
-        SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, at(x, y - 10 * step));
+        hostplat::sendMouse(child, Mouse::Drag, x, y - 10 * step);
         render(a.p);
         pump(a, out); // the audio thread runs between frames too
     }
-    SendMessageW(child, WM_LBUTTONUP, 0, at(x, y - 60));
+    hostplat::sendMouse(child, Mouse::Up, x, y - 60);
     render(a.p);
     pump(a, out);
     a.params->get_value(a.p, synth::param_id::kCutoff, &after);
@@ -516,8 +509,8 @@ void testEditor(const Library& lib, const char* snapshotPath, int snapshotPage)
     guiB->destroy(b.p);
     a.p->stop_processing(a.p);
     a.p->deactivate(a.p);
-    DestroyWindow(hostA);
-    DestroyWindow(hostB);
+    hostplat::destroyHostWindow(hostA);
+    hostplat::destroyHostWindow(hostB);
 }
 
 } // namespace
@@ -543,11 +536,11 @@ int main(int argc, char** argv)
 
     std::printf("1. Loading %s\n", argv[1]);
     Library lib;
-    lib.dll = LoadLibraryA(argv[1]);
-    check(lib.dll != nullptr, "LoadLibrary");
+    lib.dll = hostplat::loadLibrary(argv[1]);
+    check(lib.dll != nullptr, hostplat::kLoadCallName);
     if (!lib.dll)
         return 1;
-    lib.entry = reinterpret_cast<const clap_plugin_entry*>(GetProcAddress(lib.dll, "clap_entry"));
+    lib.entry = reinterpret_cast<const clap_plugin_entry*>(hostplat::findSymbol(lib.dll, "clap_entry"));
     check(lib.entry != nullptr, "exports clap_entry");
     if (!lib.entry)
         return 1;
@@ -694,11 +687,12 @@ int main(int argc, char** argv)
         }
     }
 
-    std::printf("7. Editor (clap.gui): a real window inside a hidden host window, driven by real mouse messages\n");
+    std::printf("7. Editor (clap.gui): a real window inside a hidden host window, driven by real mouse %s\n",
+                hostplat::kHostSetsScale ? "messages" : "events");
     testEditor(lib, snapshotPath, snapshotPage);
 
     using DebugCount = std::uint64_t (*)();
-    if (auto f = reinterpret_cast<DebugCount>(GetProcAddress(lib.dll, "fss_debug_rt_violations"))) {
+    if (auto f = reinterpret_cast<DebugCount>(hostplat::findSymbol(lib.dll, "fss_debug_rt_violations"))) {
         std::printf("8. Real-time audit (Debug build: allocation trap linked into the DLL)\n");
         check(f() == 0, "0 allocations inside process()/flush()");
     }
@@ -732,7 +726,7 @@ int main(int argc, char** argv)
     }
 
     lib.entry->deinit();
-    FreeLibrary(lib.dll);
+    hostplat::unloadLibrary(lib.dll);
     std::printf("%s: %d failure(s)\n", gFailures ? "FAILED" : "ALL PASSED", gFailures);
     return gFailures;
 }

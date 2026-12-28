@@ -38,6 +38,14 @@ target_sources(fss_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/factory_bank.cpp)
 
 target_include_directories(fss_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(fss_core PUBLIC cxx_std_20)
+if(NOT MSVC)
+    # SAME BITS ON EVERY MACHINE. ARM64 has fused multiply-add (a*b + c with one rounding instead of two), and
+    # Clang uses it wherever it sees that pattern; MSVC on x64 doesn't. Off, every factory preset that stays
+    # away from the OS math library renders bit-identically on Windows and macOS (tests/test_modmatrix.cpp).
+    # Cost, measured on an M6: 16 voices 140 us per block instead of 133. PUBLIC because most of the DSP is in
+    # headers and must be compiled the same way in every host.
+    target_compile_options(fss_core PUBLIC -ffp-contract=off)
+endif()
 # Our warnings apply to core's own .cpp files, not to whoever links core.
 target_link_libraries(fss_core PRIVATE fss::warnings)
 

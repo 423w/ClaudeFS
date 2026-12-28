@@ -26,22 +26,25 @@ struct DeviceConfig {
     // (easier DSP, but up to one more period of latency). false: render() gets whatever the backend
     // delivers, which can vary from callback to callback (see the L2.1 [THINK]).
     bool fixedSizeCallback = true;
-    // WASAPI exclusive mode: lower latency possible, device must accept the format; may fail to open.
+    // Exclusive mode. Windows (WASAPI): lower latency possible, the device must accept the format, may fail
+    // to open. macOS (CoreAudio): miniaudio has no exclusive mode, so we open shared and set
+    // DeviceInfo::exclusiveUnavailable; shared mode there already grants small buffers.
     bool exclusive = false;
 };
 
 /// What the backend actually granted. Never assume this equals DeviceConfig.
 struct DeviceInfo {
-    std::string backendName;             // "WASAPI", "DirectSound", ...
+    std::string backendName;             // "WASAPI", "Core Audio", ...
     std::string deviceName;
     std::uint32_t sampleRateHz = 0;      // rate render() runs at (what we asked for; miniaudio resamples)
     std::uint32_t channels = 0;
-    std::uint32_t internalSampleRateHz = 0; // the device's own rate (shared-mode WASAPI: the Windows mixer's)
+    std::uint32_t internalSampleRateHz = 0; // the device's own rate (WASAPI shared / CoreAudio: the system's setting)
     std::uint32_t internalPeriodFrames = 0; // the backend's real period, at the internal rate
     std::uint32_t internalPeriods = 0;      // how many periods the backend buffers (double/triple buffering)
+    bool exclusiveUnavailable = false;      // exclusive was asked for, shared was opened instead (macOS)
 
     /// Lower bound on output latency from buffering alone: all queued periods must play before a new
-    /// sample is heard. Driver, DAC and Windows mixer delays come on top and aren't reported by the API.
+    /// sample is heard. Driver, DAC and OS mixer delays come on top and aren't reported by miniaudio.
     [[nodiscard]] double bufferLatencyMs() const noexcept
     {
         if (internalSampleRateHz == 0) {

@@ -4,12 +4,17 @@
 #include <fss/synth/patch_io.h>
 #include <fss/synth/presets.h>
 #include <fss/util/finite.h>
+#include <fss/util/parse_float.h>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
 #include <limits>
 #include <random>
+#include <bit>
+#include <charconv>
+#include <cstdint>
+#include <system_error>
 #include <string>
 
 using namespace fss;
@@ -219,4 +224,44 @@ TEST_CASE("allFinite: finds NaN and Inf anywhere in a block", "[realtime][L6.4]"
     a[5] = std::numeric_limits<float>::max(); // huge but finite is fine
     a[6] = std::numeric_limits<float>::denorm_min();
     CHECK(util::allFinite(a, b, 64));
+}
+
+TEST_CASE("parseFloat: from_chars rules on every platform, exact round trip", "[patch_io][math]")
+{
+    struct Case {
+        const char* text;
+        bool ok;
+        std::size_t used; // characters consumed when ok
+        float value;
+    };
+    const Case cases[] = {{"0.5", true, 3, 0.5f},     {"-12.25", true, 6, -12.25f}, {".5", true, 2, 0.5f},
+                          {"1e3x", true, 3, 1000.0f}, {"1e", true, 1, 1.0f},        {"0x10", true, 1, 0.0f},
+                          {"3,7", true, 1, 3.0f},     {"-0x1", true, 2, 0.0f},      {"", false, 0, 0.0f},
+                          {" 1", false, 0, 0.0f},     {"+1", false, 0, 0.0f},       {"-", false, 0, 0.0f},
+                          {"--1", false, 0, 0.0f},    {"- 1", false, 0, 0.0f},      {"abc", false, 0, 0.0f},
+                          {"1e99", false, 0, 0.0f},   {"-1e99", false, 0, 0.0f}};
+    for (const Case& c : cases) {
+        INFO("text: '" << c.text << "'");
+        const std::string s = c.text;
+        float v = 99.0f;
+        const auto [ptr, ec] = util::parseFloat(s.data(), s.data() + s.size(), v);
+        CHECK((ec == std::errc{}) == c.ok);
+        CHECK(v == (c.ok ? c.value : 99.0f)); // untouched on failure
+        if (c.ok)
+            CHECK(static_cast<std::size_t>(ptr - s.data()) == c.used);
+    }
+    // Shortest text of random bit patterns (every exponent, denormals too) reads back as the same bits.
+    std::mt19937 rng(61);
+    for (int i = 0; i < 100000; ++i) {
+        const float f = std::bit_cast<float>(static_cast<std::uint32_t>(rng()));
+        if (!std::isfinite(f))
+            continue;
+        char buf[32];
+        const auto w = std::to_chars(buf, buf + sizeof buf, f);
+        float back = 0.0f;
+        const auto r = util::parseFloat(buf, w.ptr, back);
+        REQUIRE(r.ec == std::errc{});
+        REQUIRE(r.ptr == w.ptr);
+        REQUIRE(std::bit_cast<std::uint32_t>(back) == std::bit_cast<std::uint32_t>(f));
+    }
 }

@@ -58,7 +58,7 @@ static_assert(fx::StereoEffect<TestEcho>);
 
 /// Something that is not an effect: process() isn't noexcept. The concept must say no.
 struct NotAnEffect {
-    static constexpr bool kSpillsTail = false;
+    [[maybe_unused]] static constexpr bool kSpillsTail = false;
     void prepare(double, int) {}
     void reset() noexcept {}
     void process(fx::StereoBlock) {}

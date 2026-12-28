@@ -5,7 +5,7 @@
 //
 // The main thread here plays the audio thread's role: it is the queue's single consumer, polling every
 // millisecond. A real audio callback drains the queue once per block instead.
-#include "midi_input_winmm.h"
+#include "midi_input.h"
 
 #include <chrono>
 #include <cstdio>
@@ -51,7 +51,7 @@ int main(int argc, char** argv)
             seconds = std::atof(argv[i + 1]);
     }
 
-    const auto names = MidiInputWinmm::listDevices();
+    const auto names = MidiInput::listDevices();
     std::printf("MIDI input devices: %zu\n", names.size());
     for (std::size_t i = 0; i < names.size(); ++i)
         std::printf("  [%zu] %s\n", i, names[i].c_str());
@@ -61,7 +61,7 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    MidiInputWinmm in;
+    MidiInput in;
     std::string error;
     if (!in.open(static_cast<unsigned>(device), error))
     {

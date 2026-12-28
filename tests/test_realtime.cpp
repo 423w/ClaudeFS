@@ -30,6 +30,10 @@ TEST_CASE("RealtimeGuard: scopes nest and unwind", "[realtime]")
     CHECK_FALSE(util::inRealtimeScope());
 }
 
+namespace {
+const char* volatile gEscape = nullptr;
+} // namespace
+
 TEST_CASE("allocation trap: catches new, vector growth, string and delete inside a guard", "[realtime]")
 {
     REQUIRE(util::realtimeTrapInstalled()); // the test binary links fss_rt_trap
@@ -44,7 +48,9 @@ TEST_CASE("allocation trap: catches new, vector growth, string and delete inside
         v.push_back(1);                                          // vector growth: allocates
         std::string s = "a string long enough to defeat the small-string buffer"; // allocates, then frees
         outside.reset();                                         // delete: a free on the audio thread
-        (void)s;
+        // Let the pointer escape: C++14 allows a compiler to remove a new/delete pair nobody can observe, and
+        // Clang does (MSVC doesn't). An allocation that was removed can't be trapped, or hurt anyone.
+        gEscape = s.data();
     }
     CHECK(util::realtimeViolations() >= 4);
     util::resetRealtimeViolations();

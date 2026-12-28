@@ -1,6 +1,6 @@
 // Tests for the editor's UI logic (L3.5), headless: a Dear ImGui context with no window and no renderer,
 // synthetic mouse input, and a fake model that records every gesture. (The test host, fss_clap_host,
-// does the same through the real DLL and a real Win32 window.)
+// does the same through the real plugin binary and a real native window.)
 #include "editor_ui.h"
 
 #include <fss/synth/params.h>
@@ -17,6 +17,15 @@ using namespace fss;
 using plugin::EditorState;
 
 namespace {
+
+int setEnv(const char* name, const char* value) // no standard C++ way to do this
+{
+#ifdef _WIN32
+    return _putenv_s(name, value);
+#else
+    return setenv(name, value, 1);
+#endif
+}
 
 struct FakeModel final : plugin::EditorModel {
     struct Call {
@@ -49,10 +58,13 @@ struct FakeModel final : plugin::EditorModel {
 struct HeadlessImGui {
     HeadlessImGui()
     {
-        _putenv_s("CFS_PRESET_DIR", "cfs_no_such_folder"); // the preset menu must not read the real Documents
+        setEnv("CFS_PRESET_DIR", "cfs_no_such_folder"); // the preset menu must not read the real Documents
         ctx = ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
+        // On a Mac, ImGui swaps Cmd and Ctrl by default. These tests press "Ctrl" and must mean the same key
+        // everywhere. (What a real Mac user presses is editor_cocoa.mm's business: both work.)
+        io.ConfigMacOSXBehaviors = false;
         io.DisplaySize = ImVec2(static_cast<float>(plugin::kEditorWidth), static_cast<float>(plugin::kEditorHeight));
         io.DeltaTime = 1.0f / 60.0f;
         unsigned char* px = nullptr;
@@ -62,7 +74,7 @@ struct HeadlessImGui {
     ~HeadlessImGui()
     {
         ImGui::DestroyContext(ctx);
-        _putenv_s("CFS_PRESET_DIR", "");
+        setEnv("CFS_PRESET_DIR", "");
     }
     void frame(FakeModel& m, EditorState& st)
     {

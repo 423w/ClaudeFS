@@ -507,7 +507,7 @@ void topBar(EditorModel& m, EditorState& st)
     ImGui::InputTextWithHint("##name", "preset name", st.saveName, sizeof st.saveName);
     ImGui::SameLine();
     if (ImGui::Button("Save") && preset_lib::savePreset(m.editorPatch(), st.saveName, st.status)) {
-        st.status = std::string("saved to Documents\\CFS Presets");
+        st.status = std::string("saved to ") + preset_lib::kUserPresetDirLabel;
         st.presets = preset_lib::listPresets();
         m.loadPreset(m.editorPatch(), st.saveName); // the current sound now has this name
     }
@@ -633,6 +633,31 @@ void modPage(EditorModel& m, EditorState& st)
 }
 
 } // namespace
+
+void applyEditorStyle(float scale)
+{
+    ImGuiStyle& s = ImGui::GetStyle();
+    s = ImGuiStyle(); // ScaleAllSizes multiplies, so always start from the unscaled defaults
+    ImGui::StyleColorsDark();
+    s.WindowRounding = 0.0f;
+    s.ChildRounding = 4.0f;
+    s.FrameRounding = 3.0f;
+    s.PopupRounding = 3.0f;
+    s.ItemSpacing = ImVec2(6.0f, 5.0f);
+    ImVec4* c = s.Colors;
+    c[ImGuiCol_WindowBg] = ImVec4(0.11f, 0.12f, 0.14f, 1.0f);
+    c[ImGuiCol_ChildBg] = ImVec4(0.14f, 0.15f, 0.17f, 1.0f);
+    c[ImGuiCol_Border] = ImVec4(0.24f, 0.25f, 0.29f, 1.0f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.20f, 0.21f, 0.25f, 1.0f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.27f, 0.28f, 0.33f, 1.0f);
+    c[ImGuiCol_Header] = ImVec4(0.45f, 0.33f, 0.15f, 1.0f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.60f, 0.43f, 0.18f, 1.0f);
+    c[ImGuiCol_Button] = ImVec4(0.22f, 0.23f, 0.27f, 1.0f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.60f, 0.43f, 0.18f, 1.0f);
+    c[ImGuiCol_CheckMark] = ImVec4(1.0f, 0.66f, 0.25f, 1.0f);
+    c[ImGuiCol_Separator] = ImVec4(0.30f, 0.31f, 0.36f, 1.0f);
+    s.ScaleAllSizes(scale);
+}
 
 void drawEditor(EditorModel& m, EditorState& st)
 {

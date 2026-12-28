@@ -19,6 +19,16 @@ using Catch::Matchers::WithinAbs;
 
 namespace {
 
+/// J_n(x) from the platform's library: Apple's libc++ has no C++17 special functions, but POSIX has jn().
+double besselJ(int n, double x)
+{
+#if defined(__APPLE__)
+    return ::jn(n, x);
+#else
+    return std::cyl_bessel_j(n, x);
+#endif
+}
+
 constexpr double kFs = 48000.0;
 const fss::dsp::AdsrParams kHold{.attackMs = 1.0f, .decayMs = 1.0f, .sustain = 1.0f, .releaseMs = 100.0f};
 
@@ -100,7 +110,7 @@ TEST_CASE("2-op FM: sideband amplitudes equal |J_k(I)| (Bessel)", "[operator][fm
 
     INFO("index " << index);
     for (int k = -5; k <= 5; ++k) {
-        const double expected = std::abs(std::cyl_bessel_j(std::abs(k), index)); // |J_−k| = |J_k|
+        const double expected = std::abs(besselJ(std::abs(k), index)); // |J_−k| = |J_k|
         const double measured = amplitudeAt(y, 6000.0 + 1000.0 * k);
         INFO("k = " << k << ": expected " << expected << ", measured " << measured);
         CHECK_THAT(measured, WithinAbs(expected, 2e-4));

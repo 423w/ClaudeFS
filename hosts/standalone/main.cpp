@@ -6,6 +6,7 @@
 //   default   plays a hard-coded chord (L2.1 step 3), releases it, prints device + timing statistics
 //   --keys    play with the computer keyboard while the console window has focus (L2.1 step 5):
 //             Z S X D C V G B H N J M = C3..B3, Q 2 W 3 E R 5 T 6 Y 7 U = C4..B4. Esc quits early.
+//             On macOS it reads the terminal, which reports no key releases: see playKeys().
 //
 // What to look for in the printout (see the L2.1 journal):
 //   - granted vs requested: the backend may run at another rate or period than we asked for.
@@ -17,10 +18,11 @@
 
 #include <fss/engine.h>
 #include <fss/synth/presets.h>
+#include <fss/util/parse_float.h>
 #include <fss/util/realtime_guard.h>
 #include <fss/util/spsc_queue.h>
 
-#include "midi_input_winmm.h"
+#include "midi_input.h"
 #include "midi_stream.h"
 
 #include <algorithm>
@@ -29,18 +31,27 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <span>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <poll.h>
+#include <signal.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <cctype>
 #endif
 
 namespace fss::standalone {
@@ -73,12 +84,12 @@ public:
     // ---- other threads → audio thread (L2.3) -------------------------------------------------------
     // Two single-producer queues, because SPSC means exactly one producer each:
     //   uiEvents_  main thread (computer keyboard, demo chord) → audio thread
-    //   midi_      WinMM's callback thread → audio thread (the queue lives inside MidiInputWinmm)
+    //   midi_      the OS's MIDI callback thread → audio thread (the queue lives inside MidiInput)
     // This replaces L2.1's one-atomic-flag-per-key hand-off, which lost key taps shorter than a block.
     // A queue keeps every event, in order. If it's full, the *producer* drops the event (push returns
     // false): the audio thread must never wait, and losing a note-on is better than a glitch.
     bool postEvent(const Event& e) noexcept { return uiEvents_.push(e); }
-    void attachMidi(midi::MidiInputWinmm* input) noexcept { midi_ = input; } // before start() only
+    void attachMidi(midi::MidiInput* input) noexcept { midi_ = input; } // before start() only
 
     void render(float* out, std::uint32_t frames, std::uint32_t channels) noexcept override
     {
@@ -144,7 +155,7 @@ private:
     std::array<float, kMaxBlock> left_{}, right_{};
     std::array<Event, 128> events_{};
     util::SpscQueue<Event, 256> uiEvents_;
-    midi::MidiInputWinmm* midi_ = nullptr;
+    midi::MidiInput* midi_ = nullptr;
     std::vector<CallbackRecord> records_;
     std::atomic<std::size_t> count_{0};
     // Lock-free atomics are a real-time requirement, not a given: a non-lock-free atomic hides a mutex.
@@ -171,8 +182,17 @@ template <typename T>
 bool parseNumber(std::string_view text, T& out)
 {
     const char* end = text.data() + text.size();
-    const auto [ptr, ec] = std::from_chars(text.data(), end, out);
-    return ec == std::errc{} && ptr == end;
+    if constexpr (std::is_floating_point_v<T>) {
+        float v = 0.0f; // command-line numbers (seconds, milliseconds): float is plenty
+        const auto [ptr, ec] = util::parseFloat(text.data(), end, v);
+        if (ec != std::errc{} || ptr != end)
+            return false;
+        out = v;
+        return true;
+    } else {
+        const auto [ptr, ec] = std::from_chars(text.data(), end, out);
+        return ec == std::errc{} && ptr == end;
+    }
 }
 
 void printUsage()
@@ -183,8 +203,15 @@ void printUsage()
               "  --rate HZ        requested sample rate, 8000..384000 (default 48000)\n"
               "  --variable       let callback sizes vary (no miniaudio fixed-size buffering)\n"
               "  --glitch-ms MS   sleep MS inside every callback: deliberately miss deadlines (0..100)\n"
+#ifdef __APPLE__
+              "  --keys           play from this terminal (Z..M, Q..U rows); Esc quits. A terminal reports no\n"
+              "                   key releases, so notes end shortly after key repeat stops, and only the\n"
+              "                   last key held repeats. For real key-up (and chords) use fss_play.\n"
+              "  --exclusive      ignored on macOS (no exclusive mode; try --period 64 instead)\n"
+#else
               "  --keys           play with the computer keyboard (Z..M, Q..U rows); Esc quits\n"
               "  --exclusive      WASAPI exclusive mode (lower latency if the device allows it)\n"
+#endif
               "  --midi N         play from MIDI input device N (see --list-midi); runs for --seconds\n"
               "  --list-midi      list MIDI input devices and exit");
 }
@@ -284,6 +311,139 @@ void playChord(EngineHost& host, double seconds)
     std::this_thread::sleep_for(std::chrono::duration<double>(std::min(seconds, 1.0)));
 }
 
+#ifdef __APPLE__
+/// Set by the signal handler; polled by playKeys. sig_atomic_t is the only kind of variable a handler may write.
+volatile std::sig_atomic_t gStopRequested = 0;
+
+/// True if we can read single keypresses: stdin is a terminal and we are its foreground job (a background
+/// job that changes terminal settings is stopped by the shell, which looks like a hang).
+bool keyboardAvailable()
+{
+    return isatty(STDIN_FILENO) != 0 && tcgetpgrp(STDIN_FILENO) == getpgrp();
+}
+
+/// RAII: puts the terminal into "raw" mode (bytes arrive per keypress, not echoed) and always puts it back.
+/// Ctrl+C, closing the window and `kill` normally end the process without running destructors, leaving the
+/// shell with no echo; so while this object lives they only set a flag, and the loop returns normally.
+class RawTerminal {
+public:
+    RawTerminal()
+    {
+        if (tcgetattr(STDIN_FILENO, &saved_) != 0)
+            return;
+        gStopRequested = 0;
+        struct sigaction action{};
+        action.sa_handler = [](int) { gStopRequested = 1; };
+        sigemptyset(&action.sa_mask);
+        for (std::size_t i = 0; i < kSignals.size(); ++i)
+            sigaction(kSignals[i], &action, &previous_[i]);
+        termios raw = saved_;
+        raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO); // ISIG stays: Ctrl+C still sends SIGINT
+        raw.c_cc[VMIN] = 0;                                   // read() returns at once...
+        raw.c_cc[VTIME] = 0;                                  // ...even with nothing to read
+        raw.c_cc[VSUSP] = _POSIX_VDISABLE;                    // no Ctrl+Z: don't suspend in raw mode
+        raw.c_cc[VDSUSP] = _POSIX_VDISABLE;
+        ok_ = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
+        if (!ok_)
+            restoreSignals();
+    }
+    ~RawTerminal()
+    {
+        if (ok_) {
+            tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_); // FLUSH: don't spill unread keys into the shell
+            restoreSignals();
+        }
+    }
+    RawTerminal(const RawTerminal&) = delete;
+    RawTerminal& operator=(const RawTerminal&) = delete;
+    [[nodiscard]] bool ok() const noexcept { return ok_; }
+
+private:
+    void restoreSignals() noexcept
+    {
+        for (std::size_t i = 0; i < kSignals.size(); ++i)
+            sigaction(kSignals[i], &previous_[i], nullptr);
+    }
+    static constexpr std::array<int, 4> kSignals{SIGINT, SIGTERM, SIGHUP, SIGQUIT};
+    std::array<struct sigaction, 4> previous_{};
+    termios saved_{};
+    bool ok_ = false;
+};
+
+/// The same two piano rows as on Windows, played through the terminal.
+///
+/// LIMITATION: a terminal sends a character when a key goes down, repeats it while the key is held, and
+/// sends NOTHING when it is released. (Real key-up needs a window of our own, which fss_play has, or
+/// system-wide key monitoring, which needs the Accessibility permission: not worth it for a test host.)
+/// So the release is guessed: a note lasts until no character for its key has arrived for a while.
+///   - after the first press: long enough to bridge the delay before auto-repeat starts;
+///   - after a repeat: just longer than the gap between repeats.
+/// Consequences: a short tap sounds for 0.65 s; tapping one key again sooner than that extends the note
+/// instead of retriggering it; only the most recently pressed key repeats, so held chords fade to one note;
+/// with a key-repeat delay set longer than 0.65 s in System Settings, a held note restarts once.
+void playKeys(EngineHost& host, double seconds)
+{
+    constexpr char keys[] = "zsxdcvgbhnjmq2w3er5t6y7u"; // position in the string = semitones above C3
+    constexpr int kNumKeys = static_cast<int>(sizeof(keys)) - 1;
+    constexpr std::uint8_t kLowestKey = 48; // C3
+    constexpr auto kFirstHold = std::chrono::milliseconds(650);
+    constexpr auto kRepeatHold = std::chrono::milliseconds(150);
+
+    const RawTerminal terminal;
+    if (!terminal.ok()) {
+        std::fputs("error: --keys could not set up the terminal\n", stderr);
+        return;
+    }
+    std::puts("--keys: play Z..M (C3..B3) and Q..U (C4..B4) in this terminal; Esc quits.\n"
+              "        (terminals report no key releases; fss_play has real key-up)");
+    std::fflush(stdout);
+
+    std::array<bool, kNumKeys> sounding{};
+    std::array<Clock::time_point, kNumKeys> releaseAt{};
+    const auto end = Clock::now() + std::chrono::duration<double>(seconds);
+    while (gStopRequested == 0 && Clock::now() < end) {
+        pollfd input{STDIN_FILENO, POLLIN, 0};
+        poll(&input, 1, 1); // sleep until a key arrives, at most 1 ms
+        if ((input.revents & (POLLHUP | POLLERR)) != 0)
+            break; // the terminal went away
+        char bytes[64];
+        const ssize_t got = read(STDIN_FILENO, bytes, sizeof(bytes));
+        const auto now = Clock::now();
+        bool quit = false;
+        for (ssize_t i = 0; i < got; ++i) {
+            if (bytes[i] == 0x1B) {
+                // Arrow and function keys also start with Esc ("ESC [ A"): ignore those, quit on a lone Esc.
+                if (i + 1 < got && (bytes[i + 1] == '[' || bytes[i + 1] == 'O'))
+                    break;
+                quit = true;
+                break;
+            }
+            const int c = std::tolower(static_cast<unsigned char>(bytes[i]));
+            for (int k = 0; k < kNumKeys; ++k) {
+                if (keys[k] != c)
+                    continue;
+                const auto n = static_cast<std::size_t>(k);
+                if (sounding[n])
+                    releaseAt[n] = std::max(releaseAt[n], now + kRepeatHold); // a repeat: keep it going
+                else if (host.postEvent(Event::noteOn(0, static_cast<std::uint8_t>(kLowestKey + k), 0.8f))) {
+                    sounding[n] = true;
+                    releaseAt[n] = now + kFirstHold;
+                }
+            }
+        }
+        if (quit)
+            break;
+        for (std::size_t n = 0; n < sounding.size(); ++n)
+            if (sounding[n] && now >= releaseAt[n]
+                && host.postEvent(Event::noteOff(0, static_cast<std::uint8_t>(kLowestKey + n))))
+                sounding[n] = false; // if the queue was full, try again next round
+    }
+    for (std::size_t n = 0; n < sounding.size(); ++n)
+        if (sounding[n])
+            host.postEvent(Event::noteOff(0, static_cast<std::uint8_t>(kLowestKey + n)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // release tails
+}
+#else
 /// L2.1 step 5: poll the computer keyboard (1 ms) while our console window is in front.
 void playKeys(EngineHost& host, double seconds)
 {
@@ -319,9 +479,10 @@ void playKeys(EngineHost& host, double seconds)
 #else
     (void)host;
     (void)seconds;
-    std::puts("--keys is Windows-only for now.");
+    std::puts("--keys is not available on this platform.");
 #endif
 }
+#endif
 
 int run(int argc, char** argv)
 {
@@ -332,12 +493,19 @@ int run(int argc, char** argv)
     }
 
     if (opt.listMidi) {
-        const auto names = midi::MidiInputWinmm::listDevices();
+        const auto names = midi::MidiInput::listDevices();
         std::printf("%zu MIDI input device(s)\n", names.size());
         for (std::size_t i = 0; i < names.size(); ++i)
             std::printf("  %zu: %s\n", i, names[i].c_str());
         return 0;
     }
+
+#ifdef __APPLE__
+    if (opt.keys && !keyboardAvailable()) { // checked before the device opens: fail fast, never hang
+        std::fputs("error: --keys needs an interactive terminal (stdin is not one)\n", stderr);
+        return 1;
+    }
+#endif
 
     // Big enough object to keep off the stack (the Engine holds 20 voices).
     auto host = std::make_unique<EngineHost>();
@@ -360,6 +528,8 @@ int run(int argc, char** argv)
     std::printf("granted:   callback at %u Hz, %u ch; device internal %u Hz, %u frames x %u periods\n",
                 info.sampleRateHz, info.channels, info.internalSampleRateHz, info.internalPeriodFrames,
                 info.internalPeriods);
+    if (info.exclusiveUnavailable)
+        std::puts("note:      macOS has no exclusive mode here; using shared mode (small periods work there too)");
     const double fixedBufferMs = opt.variable ? 0.0 : 1000.0 * opt.periodFrames / opt.rateHz;
     std::printf("latency:   >= %.2f ms device buffering + %.2f ms fixed-size callback buffer = %.2f ms (estimate)\n",
                 info.bufferLatencyMs(), fixedBufferMs, info.bufferLatencyMs() + fixedBufferMs);
@@ -368,7 +538,7 @@ int run(int argc, char** argv)
     host->prepare(info.sampleRateHz, maxRecords, opt.glitchMs);
 
     // MIDI (L2.3): open before the audio starts, so the audio thread's pointer never changes while it runs.
-    midi::MidiInputWinmm midiIn;
+    midi::MidiInput midiIn;
     if (opt.midiDevice >= 0) {
         std::string err;
         if (!midiIn.open(static_cast<unsigned>(opt.midiDevice), err)) {

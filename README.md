@@ -21,6 +21,17 @@ python tools\analyze\plot_spectrum.py renders\some.wav --peaks 10   # also: plot
 .\build\release\hosts\clap\fss_clap_host.exe .\build\release\hosts\clap\CFS.clap --bench   # headless CLAP host checks (L3.2+)
 .\tools\install_clap.ps1               # (elevated) copy CFS.clap where FL Studio finds it: see docs/FL-STUDIO.md
 ```
+
+## Build and test (macOS, Apple Silicon)
+```sh
+xcode-select --install; brew install cmake ninja   # once: Apple's compiler, CMake, Ninja (no Xcode needed)
+cmake --workflow --preset release      # configure + build + test
+./build/release/hosts/play/fss_play --period 64                    # THE synth: GUI, mouse/QWERTY/MIDI
+./build/release/hosts/clap/fss_clap_host build/release/hosts/clap/CFS.clap --bench   # headless CLAP host checks
+tools/install_clap.sh                  # copy CFS.clap to ~/Library/Audio/Plug-Ins/CLAP: see docs/FL-STUDIO.md
+```
+The synth itself is shared code; [docs/journal/macos-port.md](docs/journal/macos-port.md) says what differs and why.
+
 The first configure downloads the pinned dependencies (Catch2, miniaudio, Dear ImGui, the CLAP SDK, clap-validator)
 into `build/`. Plots and renders go in `renders/` (git-ignored). Factory presets are text files in `presets/factory/`.
 

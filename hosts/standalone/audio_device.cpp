@@ -46,6 +46,11 @@ bool AudioDevice::open(const DeviceConfig& config, RenderCallback& callback)
     // Exclusive mode (WASAPI): bypass the Windows mixer and talk to the device directly. Smaller periods and
     // lower latency become possible, but the device must support our format/rate and no other app can play.
     cfg.playback.shareMode = config.exclusive ? ma_share_mode_exclusive : ma_share_mode_shared;
+    // CoreAudio only: never change the device's sample rate. That is a system-wide setting, so switching it
+    // would affect every other app playing through the device. If it differs from ours, miniaudio resamples
+    // inside our process. (false is miniaudio's default; spelled out because it is a choice we rely on.)
+    // The small buffer size miniaudio requests is kept per process by CoreAudio, so that one is polite.
+    cfg.coreaudio.allowNominalSampleRateChange = MA_FALSE;
     cfg.noFixedSizedCallback = config.fixedSizeCallback ? MA_FALSE : MA_TRUE;
     // Pre-silence the buffer, and don't clip: we want to *see* overs in our own code, not hide them.
     cfg.noPreSilencedOutputBuffer = MA_FALSE;
@@ -53,9 +58,23 @@ bool AudioDevice::open(const DeviceConfig& config, RenderCallback& callback)
     cfg.dataCallback = &Impl::dataCallback;
     cfg.pUserData = impl_.get();
 
+    bool exclusiveUnavailable = false;
+#ifdef __APPLE__
+    // miniaudio's CoreAudio backend has no exclusive mode. Don't even ask: a refusal makes miniaudio move on
+    // to its next backend, the silent "Null" device, which accepts anything and reports success. Shared mode
+    // grants small buffers on macOS, so it still delivers what the switch is for.
+    if (config.exclusive) {
+        cfg.playback.shareMode = ma_share_mode_shared;
+        exclusiveUnavailable = true;
+    }
+    // For the same reason name the one backend we accept: if CoreAudio fails, say so instead of playing into Null.
+    const ma_backend backends[] = {ma_backend_coreaudio};
+    const ma_result r = ma_device_init_ex(backends, 1, nullptr, &cfg, &impl_->device);
+#else
     // nullptr context: miniaudio picks the best backend in its priority order (WASAPI first on Windows),
-    // shared mode, default device.
+    // default device.
     const ma_result r = ma_device_init(nullptr, &cfg, &impl_->device);
+#endif
     if (r != MA_SUCCESS) {
         lastError_ = std::string("ma_device_init failed: ") + ma_result_description(r);
         impl_.reset();
@@ -65,6 +84,7 @@ bool AudioDevice::open(const DeviceConfig& config, RenderCallback& callback)
 
     const ma_device& d = impl_->device;
     info_ = {};
+    info_.exclusiveUnavailable = exclusiveUnavailable;
     info_.backendName = ma_get_backend_name(d.pContext->backend);
     char name[256] = {};
     if (ma_device_get_name(&impl_->device, ma_device_type_playback, name, sizeof(name), nullptr) == MA_SUCCESS) {
@@ -75,6 +95,11 @@ bool AudioDevice::open(const DeviceConfig& config, RenderCallback& callback)
     info_.internalSampleRateHz = d.playback.internalSampleRate;
     info_.internalPeriodFrames = d.playback.internalPeriodSizeInFrames;
     info_.internalPeriods = d.playback.internalPeriods;
+    // CoreAudio has one I/O buffer per cycle, not a chain of periods: miniaudio fills in its default (3)
+    // without using it, which would triple the latency estimate.
+    if (d.pContext->backend == ma_backend_coreaudio) {
+        info_.internalPeriods = 1;
+    }
     return true;
 }
 

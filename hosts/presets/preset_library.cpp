@@ -54,7 +54,14 @@ std::filesystem::path userPresetDir()
     return dir;
 #else
     const char* home = std::getenv("HOME");
-    return home ? std::filesystem::path(home) / "CFS Presets" : std::filesystem::path("CFS Presets");
+    const std::filesystem::path base = home ? std::filesystem::path(home) : std::filesystem::path();
+#ifdef __APPLE__
+    // Apple's place for audio presets: Audio/Presets/<vendor>/<plugin>. Not ~/Documents: macOS guards that
+    // folder, so the first preset scan would pop up "FL Studio would like to access your Documents folder".
+    return base / "Library" / "Audio" / "Presets" / "ClaudeFS" / "CFS";
+#else
+    return base / "CFS Presets";
+#endif
 #endif
 }
 

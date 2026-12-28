@@ -16,9 +16,12 @@
 // exit (CLAP and VST hosts usually set FTZ/DAZ themselves; a polite plugin still restores what it found).
 // [RT-RULES: no state leaks out of process()]
 //
-// Portability: x86/x64 only (SSE). On ARM (Apple Silicon) the equivalent is the FZ bit of FPCR; this guard
-// compiles to nothing there for now. <immintrin.h> is a compiler intrinsic header, not a library: no OS
-// calls, no I/O, no framework types, so the core's "standard library only" rule still holds in spirit.
+// ARM64 (Apple Silicon, since 0.6.1): the same idea in another register. FPCR's FZ bit (24) flushes denormal
+// results AND inputs, so one bit does the work of FTZ + DAZ. FPCR is per thread too, and restored the same way.
+//
+// Portability: x86/x64 and ARM64 with GCC/Clang; elsewhere the guard compiles to nothing. <immintrin.h> is a
+// compiler intrinsic header, not a library: no OS calls, no I/O, no framework types, so the core's "standard
+// library only" rule still holds in spirit. The same goes for the two inline-assembly instructions on ARM.
 #pragma once
 
 #include <cstdint>
@@ -28,6 +31,11 @@
 #define FSS_HAS_MXCSR 1
 #else
 #define FSS_HAS_MXCSR 0
+#endif
+#if defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+#define FSS_HAS_FPCR 1
+#else
+#define FSS_HAS_FPCR 0
 #endif
 
 namespace fss::util {
@@ -40,18 +48,35 @@ public:
 
     DenormalGuard() noexcept : saved_(_mm_getcsr()) { _mm_setcsr(saved_ | kFtz | kDaz); }
     ~DenormalGuard() { _mm_setcsr(saved_); }
+#elif FSS_HAS_FPCR
+    static constexpr std::uint64_t kFz = std::uint64_t{1} << 24; // flush-to-zero, inputs and results
+
+    DenormalGuard() noexcept : saved_(read()) { write(saved_ | kFz); }
+    ~DenormalGuard() { write(saved_); }
 #else
     DenormalGuard() noexcept = default;
 #endif
     DenormalGuard(const DenormalGuard&) = delete;
     DenormalGuard& operator=(const DenormalGuard&) = delete;
 
-    /// True if this build can actually flush denormals (x86/x64).
-    static constexpr bool supported() noexcept { return FSS_HAS_MXCSR != 0; }
+    /// True if this build can actually flush denormals (x86/x64, ARM64).
+    static constexpr bool supported() noexcept { return FSS_HAS_MXCSR != 0 || FSS_HAS_FPCR != 0; }
 
 private:
 #if FSS_HAS_MXCSR
     std::uint32_t saved_;
+#elif FSS_HAS_FPCR
+    // The "memory" clobber keeps the compiler from moving loads and stores (and so the DSP between them)
+    // across the mode switch.
+    static std::uint64_t read() noexcept
+    {
+        std::uint64_t v;
+        __asm__ __volatile__("mrs %0, fpcr" : "=r"(v) : : "memory");
+        return v;
+    }
+    static void write(std::uint64_t v) noexcept { __asm__ __volatile__("msr fpcr, %0" : : "r"(v) : "memory"); }
+
+    std::uint64_t saved_;
 #endif
 };
 

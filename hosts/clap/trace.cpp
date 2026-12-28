@@ -12,6 +12,8 @@
 #ifdef _WIN32
 #include <share.h> // _SH_DENYNO
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
 #endif
 
 namespace fss::plugin {
@@ -57,6 +59,10 @@ unsigned long threadId() noexcept
 {
 #ifdef _WIN32
     return GetCurrentThreadId();
+#elif defined(__APPLE__)
+    std::uint64_t id = 0; // the id debuggers and crash reports show
+    pthread_threadid_np(nullptr, &id);
+    return static_cast<unsigned long>(id);
 #else
     return 0;
 #endif

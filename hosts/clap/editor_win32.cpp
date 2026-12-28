@@ -1,4 +1,4 @@
-// editor_win32.cpp: see editor_win32.h. The D3D11 + ImGui setup follows hosts/devui/dev_ui.cpp (itself ImGui's
+// editor_win32.cpp: see editor_window.h. The D3D11 + ImGui setup follows hosts/devui/dev_ui.cpp (itself ImGui's
 // example_win32_directx11), with the differences a PLUGIN window needs:
 //   - a CHILD window inside the host's window (WS_CHILD), not a top-level one, and no message loop of our own:
 //     the host's loop delivers our messages; a WM_TIMER drives redraws;
@@ -7,7 +7,7 @@
 //   - Present(0): never wait for vsync on the host's UI thread (a plugin must not stall the DAW's GUI);
 //   - no imgui.ini (it would be written into whatever folder FL Studio runs from);
 //   - the window class is registered against THIS DLL's module handle, and unregistered with the last editor.
-#include "editor_win32.h"
+#include "editor_window.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -52,31 +52,6 @@ public:
 private:
     ImGuiContext* saved_;
 };
-
-void applyStyle(float scale)
-{
-    ImGuiStyle& s = ImGui::GetStyle();
-    s = ImGuiStyle(); // ScaleAllSizes multiplies, so always start from the unscaled defaults
-    ImGui::StyleColorsDark();
-    s.WindowRounding = 0.0f;
-    s.ChildRounding = 4.0f;
-    s.FrameRounding = 3.0f;
-    s.PopupRounding = 3.0f;
-    s.ItemSpacing = ImVec2(6.0f, 5.0f);
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.11f, 0.12f, 0.14f, 1.0f);
-    c[ImGuiCol_ChildBg] = ImVec4(0.14f, 0.15f, 0.17f, 1.0f);
-    c[ImGuiCol_Border] = ImVec4(0.24f, 0.25f, 0.29f, 1.0f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.20f, 0.21f, 0.25f, 1.0f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.27f, 0.28f, 0.33f, 1.0f);
-    c[ImGuiCol_Header] = ImVec4(0.45f, 0.33f, 0.15f, 1.0f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.60f, 0.43f, 0.18f, 1.0f);
-    c[ImGuiCol_Button] = ImVec4(0.22f, 0.23f, 0.27f, 1.0f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.60f, 0.43f, 0.18f, 1.0f);
-    c[ImGuiCol_CheckMark] = ImVec4(1.0f, 0.66f, 0.25f, 1.0f);
-    c[ImGuiCol_Separator] = ImVec4(0.30f, 0.31f, 0.36f, 1.0f);
-    s.ScaleAllSizes(scale);
-}
 
 void loadFonts(float scale)
 {
@@ -244,7 +219,7 @@ struct EditorWindow::Impl {
         if (fontsDirty) {
             fontsDirty = false;
             loadFonts(static_cast<float>(scale));
-            applyStyle(static_cast<float>(scale));
+            applyEditorStyle(static_cast<float>(scale));
             ImGui_ImplDX11_InvalidateDeviceObjects(); // the font texture is rebuilt on the next NewFrame
         }
         ImGui_ImplDX11_NewFrame();
@@ -357,9 +332,9 @@ EditorWindow::EditorWindow(EditorModel& model) : impl_(std::make_unique<Impl>(mo
 
 EditorWindow::~EditorWindow() { impl_->destroy(); }
 
-bool EditorWindow::setParent(void* parentHwnd)
+bool EditorWindow::setParent(void* parentWindow)
 {
-    const auto parent = static_cast<HWND>(parentHwnd);
+    const auto parent = static_cast<HWND>(parentWindow);
     if (!parent)
         return false;
     if (impl_->hwnd) { // already created: move it under the new parent
@@ -369,15 +344,16 @@ bool EditorWindow::setParent(void* parentHwnd)
     return impl_->create(parent);
 }
 
-void EditorWindow::setScale(double scale)
+bool EditorWindow::setScale(double scale)
 {
     if (scale <= 0.0)
-        return;
+        return false;
     impl_->scaleFromHost = true;
     if (scale != impl_->scale) {
         impl_->scale = scale;
         impl_->fontsDirty = true;
     }
+    return true;
 }
 
 void EditorWindow::size(std::uint32_t& width, std::uint32_t& height) const
