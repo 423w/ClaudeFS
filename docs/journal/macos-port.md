@@ -24,6 +24,9 @@ layer on it reports nothing, and there are 0 allocations in `process()`.
 For the second group the Mac has its own table. It isn't just "whatever came out": the engine from *before* the mod
 matrix (commit 0c31d7f), built on the Mac, gives the same 12 hashes. That's the claim the test makes on Windows too.
 
+**In a real DAW.** The owner installed 0.6.1 with `tools/install_clap.sh`, loaded it in FL Studio on the Mac and reports that
+it works (2026-12-28). That's an overall verdict; the individual checks in FL-STUDIO.md weren't reported one by one.
+
 **CPU** (`fss_render l2.6` unless noted; 48 kHz, 256 frames, budget 5333 us; share of one core):
 
 | | Windows (Ryzen 7 7735HS) | Mac |
@@ -96,8 +99,9 @@ grows until the hash, though not the ear, notices. Turning it off costs 5-9 % CP
 - **The shared files were edited on the Mac and have not been compiled with MSVC.** On the laptop, run
   `cmake --workflow --preset release` before trusting 0.6.1 there. Most at risk: `editor_win32.cpp`,
   `test_host_win32.cpp`, `test_host.cpp`, `plugin.cpp`.
-- Not tried: any real DAW, a real MIDI keyboard (only virtual CoreMIDI sources), judging the sound by ear, moving the
-  editor between a Retina and a normal display.
+- Not confirmed one by one: a real MIDI keyboard (the tests use virtual CoreMIDI sources; in FL Studio, check bend, mod
+  wheel and pedal), automation, saving and reopening a project, and moving the editor between a Retina and a normal
+  display.
 - ThreadSanitizer reported 7 data races in the CoreMIDI tests. They look like false alarms (CoreMIDI isn't instrumented,
   so TSan can't see its locking), but that's a reading of the traces, not a proof.
 - Ableton Live doesn't load CLAP. It needs VST3 or AU: L3.3.
